@@ -126,23 +126,30 @@ class Inserter:
         return n
 
     def rewrite(self, language, rel, text, leave=()):
-        """The file with recording added. `leave` holds the lines of functions to leave alone."""
-        f, bodies = find_bodies(rel, language.LANG, text, language.params)
+        """The file with recording added. `leave` holds the lines of functions to leave alone.
+        A line below zero means: record it, but don't look at what it's given."""
+        if hasattr(language, "find"):
+            f, bodies = language.find(rel, text)
+        else:
+            f, bodies = find_bodies(rel, language.LANG, text, language.params)
         puts, places = [], []
         for b in bodies:
             if b.line in leave or language.skip(f, b):
                 continue
             b.id = self.number(rel, b)
-            at = b.start + language.offset(b)
-            puts.append((at, language.start(rel, b)))
-            closing = getattr(b, "closing", language.END)
-            if closing:
-                puts.append((b.end, closing))
+            if hasattr(language, "pieces"):
+                b.plain = -b.line in leave
+                puts += language.pieces(rel, b)
+            else:
+                puts.append((b.start + language.offset(b), 0, language.start(rel, b)))
+                closing = getattr(b, "closing", language.END)
+                if closing:
+                    puts.append((b.end, 0, closing))
             places.append((b.line, b.end_line, b.name))
         self.places[rel] = places
-        puts.sort(key=lambda p: p[0])
+        puts.sort(key=lambda p: p[:2])
         out, at = [], 0
-        for i, words in puts:
+        for i, _, words in puts:
             out += [text[at:i], words]
             at = i
         out.append(text[at:])

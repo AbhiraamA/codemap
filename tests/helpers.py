@@ -1,5 +1,6 @@
 """What the tests share: a throwaway project folder, and a way to run codemap in it."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -52,6 +53,33 @@ class ProjectTest(unittest.TestCase):
         r = subprocess.run(command, cwd=self.dir, capture_output=True, timeout=600, env=env)
         out = r.stdout.decode("utf-8", "replace") + r.stderr.decode("utf-8", "replace")
         self.assertNotIn("Traceback", out, out)
+        return out
+
+    def links(self, *command, said):
+        """{(caller, called): how many times} for one run. Counts every call, also the ones too fast to describe."""
+        code = """if 1:
+            import json, sys
+            from codemap import cli
+            from codemap.live import command
+            def report(o, root, feed, runs, ended, said):
+                links = [[a[2] if len(a) > 2 else "", b[2], n] for (a, b), n in feed.pairs.items()]
+                print("\\n" + json.dumps([links, [l for _, l in said]]))
+            command.report = report
+            cli.run()"""
+        env = dict(os.environ, PYTHONPATH=HOME, XDG_CACHE_HOME=self.cache, LOCALAPPDATA=self.cache)
+        r = subprocess.run(
+            [sys.executable, "-c", code, "watch", "--print", *command],
+            cwd=self.dir,
+            capture_output=True,
+            timeout=600,
+            env=env,
+        )
+        self.assertEqual(0, r.returncode, r.stdout.decode() + r.stderr.decode())
+        links, printed = json.loads(r.stdout.decode().strip().split("\n")[-1])
+        self.assertIn(said, printed)
+        out = {}
+        for a, b, n in links:
+            out[(a, b)] = out.get((a, b), 0) + n
         return out
 
     def check(self, out, *wanted, without=()):

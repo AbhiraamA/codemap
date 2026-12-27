@@ -11,9 +11,9 @@ import time
 
 from ..paths import join
 from ..settings import MAX_BYTES
-from . import c, go, insert, java, rust
+from . import c, csharp, go, insert, java, kotlin, rust
 
-LANGUAGES = {"c": c, "rs": rust, "go": go, "java": java}
+LANGUAGES = {"c": c, "rs": rust, "go": go, "java": java, "cs": csharp, "kt": kotlin}
 RECORDERS = (
     "c_recorder.h",
     "c_recorder.c",
@@ -23,6 +23,9 @@ RECORDERS = (
     "go_race.go",
     "go_norace.go",
     "JavaRecorder.java",
+    "CodemapRecorder.cs",
+    "KotlinCoroutines.java",
+    "DebugProbesKt.java",
 )
 LEAVE_OUT = {
     "node_modules",
@@ -66,7 +69,10 @@ def recorders_mark():
     """Changes whenever what we add does, so that a newer codemap never reuses what an older one built."""
     parts = (
         [("codemap.recorders", n) for n in RECORDERS]
-        + [("codemap.compiled", n) for n in ("insert.py", "c.py", "rust.py", "go.py", "java.py")]
+        + [
+            ("codemap.compiled", n)
+            for n in ("insert.py", "c.py", "rust.py", "go.py", "java.py", "csharp.py", "kotlin.py")
+        ]
         + [("codemap.readers", n) for n in ("definitions.py", "syntax.py")]
     )
     return hashlib.sha256(b"".join(pkgutil.get_data(*p) for p in parts)).hexdigest()
@@ -82,7 +88,15 @@ def is_program(path):
 
 
 def built_folder(path):
-    """An old build folder: CMake, Meson and Ninja all leave their own files in theirs."""
+    """An old build folder: CMake, Meson and Ninja all leave their own files in theirs. .NET and Gradle put theirs next to the project."""
+    ends = {
+        "bin": ".csproj .fsproj .vbproj",
+        "obj": ".csproj .fsproj .vbproj",
+        "build": "build.gradle build.gradle.kts",
+    }
+    ends = tuple(ends.get(os.path.basename(path), "").split())
+    if ends and any(n.endswith(ends) for n in os.listdir(os.path.dirname(path))):
+        return True
     return any(
         os.path.exists(os.path.join(path, n))
         for n in ("CMakeCache.txt", "CMakeFiles", "build.ninja", "CACHEDIR.TAG", "meson-info")
@@ -112,7 +126,7 @@ class Copy:
             self.was = {}
         self.inserter = insert.Inserter()
         self.leave = {
-            k: set(v) for k, v in self.was.get("leave", {}).items()
+            k: set(v) for k, v in self.was.get("leave", {}).items() if self.was.get("left", {}).get(k) == self.age(k)
         }  # rel -> lines of functions left alone; 0 is the whole file
         self.files, self.single = {}, None
 
@@ -221,7 +235,7 @@ class Copy:
                 new[rel] = "changed"
         for rel in set(old) - set(new):
             self.remove(os.path.join(self.dir, rel))
-        self.files = new
+        self.files = self.was["files"] = new
         self.extras(langs)
         self.save()
         return sum(map(len, self.inserter.places.values()))
@@ -245,12 +259,20 @@ class Copy:
         with open(path, "wb") as fh:
             fh.write(raw)
 
+    def age(self, rel):
+        """Changes when the file does. What the compiler said about an older version no longer counts."""
+        try:
+            st = os.stat(os.path.join(self.root, rel))
+            return [st.st_mtime, st.st_size]
+        except OSError:
+            return None
+
     def save(self):
         tmp = self.note + ".new"
         with open(tmp, "w") as fh:
-            json.dump(
-                {"files": self.files, "leave": {k: sorted(v) for k, v in self.leave.items()}, "root": self.root}, fh
-            )
+            leave = {k: sorted(v) for k, v in self.leave.items()}
+            left = {k: self.age(k) for k in leave}
+            json.dump({"files": self.files, "leave": leave, "left": left, "root": self.root}, fh)
         os.replace(tmp, self.note)
 
     # ── what gets added ──
@@ -274,6 +296,9 @@ class Copy:
                 for r in self.roots
                 if r != self.single and rust.usable(r, self.tomls, self.roots)
             }
+        self.build_parts = kotlin.build_parts(self.p) if "kt" in langs else set()
+        if "cs" in langs:
+            csharp.learn(f for f in self.p.files.values() if f.lang == "cs")
         if "go" in langs:
             for d in {""} | {
                 "/".join(f.dir.split("/")[: i + 1])
@@ -311,6 +336,8 @@ class Copy:
             return None
         if lang == "go" and not self.module_of(rel) or rel.endswith(("module-info.java", "package-info.java")):
             return None
+        if lang == "kt" and not kotlin.runs_on_java(rel, self.build_parts):
+            return None
         if 0 in left:
             self.inserter.places.pop(rel, None)
             out = text
@@ -346,7 +373,15 @@ class Copy:
                     self.write(os.path.join(self.dir, d, "codemap_rec", n), get(n))
                 if module == "codemap_program":
                     self.write(os.path.join(self.dir, "go.mod"), "module codemap_program\n\ngo 1.21\n")
-        if "java" in langs:
+        if "cs" in langs:
+            recorder = os.path.join(self.tools, "csharp", "CodemapRecorder.cs")
+            self.write(recorder, get("CodemapRecorder.cs"))
+            self.write(os.path.join(self.tools, "csharp", "codemap.targets"), csharp.TARGETS % recorder)
+        if "kt" in langs:
+            for n, words in dict(kotlin.STUBS, **{n: get(ours) for n, ours in kotlin.SOURCES.items()}).items():
+                self.write(os.path.join(self.tools, "kotlin", n), words)
+            self.write(os.path.join(self.tools, "kotlin", "codemap.gradle"), kotlin.GRADLE % self.recorder_jar())
+        elif "java" in langs:
             recorder = os.path.join(self.tools, "java", "codemaprec", "JavaRecorder.java")
             self.write(recorder, get("JavaRecorder.java"))
             for d in {
@@ -363,19 +398,29 @@ class Copy:
                 self.write(path, java.WRAPPER % (javac, recorder, javac))
                 os.chmod(path, 0o755)
 
+    def recorder_jar(self):
+        return os.path.join(self.tools, "kotlin", "codemaprec.jar").replace("\\", "/")
+
     # ── when a build stops at something we added ──
     def give_way(self, said, home):
         """Finds the files named in the build's errors and stops recording what it stopped at. False if there's nothing left to try."""
         did = False
         for name, line in dict.fromkeys(
             re.findall(r"([\w./+@\\-]+\.(?:c|cc|cpp|cxx|h|hh|hpp|rs|go|java|inl|ipp|tpp)):\[?(\d+)", said)
+            + re.findall(r"^\s*(.+?\.cs)\((\d+),\d+\): error ", said, re.M)
+            + re.findall(r"^e: (?:file://)?(.+?\.kt):(\d+):\d+", said, re.M)
+            + re.findall(r"^(.+?\.kt):(\d+):\d+: error: ", said, re.M)
         ):
             rel = self.find(name, home)
             places = self.inserter.places.get(rel)
             if not places:
                 continue
             hit = [p for p in places if p[0] <= int(line) <= p[1]]
-            fresh = {p[0] for p in hit} - self.leave.get(rel, set())
+            left = self.leave.get(rel, set())
+            fresh = {p[0] for p in hit} - left
+            if hit and hasattr(LANGUAGES[self.p.files[rel].lang], "pieces"):
+                line = min(hit, key=lambda p: p[1] - p[0])[0]  # the innermost one, and first without looking at values
+                fresh = {line if -line in left else -line}
             self.leave.setdefault(rel, set()).update(fresh or {0})
             did = True
         return did
