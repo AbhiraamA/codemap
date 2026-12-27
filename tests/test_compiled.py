@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import unittest.mock
 
-from codemap.compiled import c, csharp, go, insert, java, rust
+from codemap.compiled import c, csharp, go, insert, java, kotlin, rust
 from codemap.compiled.problems import ProblemReader
 
 from .helpers import ProjectTest, needs
@@ -419,6 +419,193 @@ class CSharp(ProjectTest):
         self.check(out, "  4", "Odd.Fine()  n=2", "Recording 2 functions", "didn't accept it there: Program.cs:5")
 
 
+KOTLIN = {
+    "src/main/kotlin/shop/Main.kt": """
+        package shop
+
+        import kotlinx.coroutines.*
+
+        data class Item(val name: String) { override fun toString(): String = throw IllegalStateException("looked") }
+
+        class Cart(val owner: String) {
+            private val items = mutableListOf<Item>()
+            init {
+                println("made")
+            }
+            constructor(owner: String, password: String) : this(owner) {
+                check(password.isNotEmpty())
+            }
+            fun add(item: Item) { items.add(item) }
+            fun names() = items.map { it.name }
+                .joinToString(",")
+            fun pair(): Pair<String, Int> = Pair<String, Int>(owner, items.size)
+            suspend fun save(): Int = coroutineScope {
+                val a = async { write("a") }
+                val b = async { write("b") }
+                a.await() + b.await()
+            }
+            suspend fun write(where: String): Int { delay(5); return withContext(Dispatchers.IO) { flush(where) } }
+            private suspend fun flush(where: String): Int { yield(); return where.measure() }
+            companion object { fun open(name: String) = Cart(name, password = "hunter2") }
+        }
+
+        fun String.measure() = Sizes.size(this)
+        fun broken(s: String?): Int = s!!.length
+
+        fun main(args: Array<String>) = runBlocking {
+            val cart = Cart.open("ana")
+            cart.add(Item("tea"))
+            cart.add(Item("milk"))
+            println("${cart.names()} ${cart.pair().second} ${cart.save()} ${args.size}")
+            broken(null)
+            Unit
+        }
+        """,
+    "src/main/java/shop/Sizes.java": """
+        package shop;
+        class Sizes { static int size(String s) { return s.length(); } }
+        """,
+}
+
+
+class Kotlin(ProjectTest):
+    FILES = KOTLIN
+
+    def look(self, out):
+        self.check(out, "Cart.open()", "Cart.add()  item=Item", without=["hunter2", "Not recorded"])
+        self.check(out, 'Cart.Cart()  owner="ana", password=•••', "main() ──▶ Cart.add()")
+        # each step has the right parent, although every wait can carry on in another thread
+        self.check(
+            out,
+            'async in Cart.save() ──▶ Cart.write()  where="b"',
+            'withContext in Cart.write() ──▶ Cart.flush()  where="b"',
+        )
+        self.check(out, "Cart.flush() ──▶ String.measure()", 'String.measure() ──▶ Sizes.size()  s="a"')
+        self.check(out, "Stopped: NullPointerException", "broken()   src/main/kotlin/shop/Main.kt:30")
+
+    @needs("kotlinc", "java", "javac")
+    def test_one_file(self):
+        before = self.everything()
+        out = self.codemap("watch", "--print", "--all", "src/main/kotlin/shop/Main.kt", "x")
+        self.assertEqual(before, self.everything())
+        self.look(out)
+        self.links("src/main/kotlin/shop/Main.kt", "x", said="tea,milk 2 2 1")
+
+    @needs("gradle", "java", "javac")
+    def test_gradle(self):
+        self.write("settings.gradle.kts", 'rootProject.name = "shop"\n')
+        self.write(
+            "build.gradle.kts",
+            """
+            plugins { kotlin("jvm") version "2.4.21"; application }
+            repositories { mavenCentral() }
+            dependencies {
+                implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
+                testImplementation(kotlin("test"))
+            }
+            tasks.test { useJUnitPlatform() }
+            application { mainClass.set("shop.MainKt") }
+            """,
+        )
+        self.write(
+            "src/test/kotlin/shop/SizesTest.kt",
+            """
+            package shop
+            import kotlin.test.*
+            class SizesTest { @Test fun measures() { assertEquals(3, "abc".measure()) } }
+            """,
+        )
+        before = self.everything()
+        out = self.codemap("watch", "--print", "--all", "gradle", "run", "--args=x")
+        self.assertEqual(before, self.everything())
+        if "Could not resolve" in out or "was not found in any of the following sources" in out:
+            self.skipTest("needs the internet, for Gradle's Kotlin plugin")
+        self.check(
+            out, "Recording 1", 'async in Cart.save() ──▶ Cart.write()  where="b"', without=["hunter2", "Not recorded"]
+        )
+        self.check(out, 'String.measure() ──▶ Sizes.size()  s="a"', "broken()   src/main/kotlin/shop/Main.kt:30")
+        for _ in range(2):  # the second time, too, when Gradle knows that nothing changed
+            out = self.codemap("watch", "--print", "--all", "gradle", "test")
+            self.check(out, "measures() ──▶ String.measure()", 'String.measure() ──▶ Sizes.size()  s="abc"')
+        self.assertEqual(before, self.everything())
+
+    @needs("kotlinc", "java", "javac")
+    def test_many_at_once(self):
+        """Threads and thousands of coroutines: nothing may be lost, or have the wrong parent."""
+        self.write("Load.kt", """
+            import java.util.concurrent.atomic.AtomicLong
+            import kotlin.coroutines.*
+            import kotlinx.coroutines.*
+
+            val sum = AtomicLong()
+            fun leaf(n: Int): Int = n + 1
+            fun work(n: Int) { sum.addAndGet(leaf(n).toLong()) }
+            fun check(n: Int) { sum.incrementAndGet() }
+            suspend fun jump(n: Int): Int = suspendCoroutine { c -> Thread { c.resume(n) }.start() }
+            suspend fun request(id: Int) = coroutineScope { launch { part(id) }; launch { part(id) } }
+            suspend fun part(id: Int) { delay((id % 3).toLong()); check(id); inner(id) }
+            suspend fun inner(id: Int) { withContext(Dispatchers.IO) { yield(); check(id) }; if (id % 10 == 0) after(jump(id)) }
+            fun after(id: Int) { sum.incrementAndGet() }
+            fun main() {
+                val all = List(20) { Thread { for (i in 0 until 1000) work(i) } }
+                all.forEach { it.start() }
+                all.forEach { it.join() }
+                runBlocking(Dispatchers.Default) { repeat(2000) { id -> launch { request(id) } } }
+                println("sum " + sum.get())
+            }
+            """)  # fmt: skip
+        links = self.links("Load.kt", said="sum 10018400")
+        self.assertEqual(20000, links[("work()", "leaf()")])
+        self.assertEqual(4000, links[("part()", "check()")])
+        self.assertEqual(4000, links[("withContext in inner()", "check()")])
+        self.assertEqual(400, links[("inner()", "after()")])
+        self.assertEqual({"part()", "withContext in inner()"}, {a for a, b in links if b == "check()"})
+        self.assertEqual({"launch in request()"}, {a for a, b in links if b == "part()"})
+
+    def test_where_a_value_ends(self):
+        """A mistake here could change what a program does, so the ways a line can go on are checked one by one."""
+        for value in (
+            "a",
+            "a\n    .b()\n    ?.c()",
+            "a ?: b",
+            "a\n    ?: b",
+            "a +\n    b",
+            "a\n    && b\n    || c",
+            "if (a)\n    b\n  else\n    c",
+            "when (a) {\n    1 -> 2\n    else -> 3\n  }",
+            "try { a } catch (e: E) { b }\n    finally { c }",
+            "Pair<Int, String>(1, x)",
+            "f<A, B>(1)\n    .g()",
+            "object : A() {\n    val b = 1\n  }",
+            "a { b }",
+            "a as\n    B",
+            "a!!",
+            "this is B<*>",
+            "a[1] as? Map<A, B> ?: b()",
+            "a as Map<A, (B) -> C?>",
+            "a < b",
+            "a > b",
+            "a < b && c > d",
+        ):
+            for after in ("\n  val z = 1\n}\n", "\n}\n", "\n\n  @Test fun b() {}\n}\n"):
+                text = "class A {\n  fun f() = %s%s" % (value, after)
+                place = next(b for b in kotlin.find("a.kt", text)[1] if b.name == "A.f()")
+                self.assertEqual(value, text[place.start : place.end].strip())
+
+    def test_first_constructors(self):
+        """A class's first constructor can be on a line of its own. It has no body: the braces after it are the class."""
+        text = "class A\n@Inject internal constructor(\n  val b: Int,\n) : C(b) {\n  fun d() { }\n  constructor() : this(1) { }\n}\n"
+        self.assertEqual(["A.d()", "A.A()"], [b.name for b in kotlin.find("a.kt", text)[1]])
+
+    def test_main_class(self):
+        for text, wanted in (
+            ("package a.b\nfun main() {}\n", "a.b.MyAppKt"),
+            ('@file:JvmName("Go")\nsuspend fun main() {}\n', "Go"),
+            ("package a\nobject App {\n  @JvmStatic fun main(args: Array<String>) {}\n}\n", "a.App"),
+        ):
+            self.assertEqual(wanted, kotlin.main_class(text, "myApp.kt"))
+
+
 class Inserting(ProjectTest):
     def rewrite(self, language, text):
         return insert.Inserter().rewrite(language, "x", text)
@@ -434,6 +621,10 @@ class Inserting(ProjectTest):
             (
                 csharp,
                 "class A\n{\n  // int no() { }\n  int B => C(\n    1);\n  int C(int n)\n    => n;\n  void D() { E(() => { \n }); }\n}\n",
+            ),
+            (
+                kotlin,
+                "class A(val a: Int)\n{\n  // fun no() { }\n  fun b() =\n    a\n      + 1\n  fun c(n: Int): Int\n  {\n    return n\n  }\n}\n",
             ),
             (java, "class A {\n  A(int a) {\n    this();\n  }\n}\n"),
         ):

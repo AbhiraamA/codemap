@@ -11,9 +11,9 @@ import time
 
 from ..paths import join
 from ..settings import MAX_BYTES
-from . import c, csharp, go, insert, java, rust
+from . import c, csharp, go, insert, java, kotlin, rust
 
-LANGUAGES = {"c": c, "rs": rust, "go": go, "java": java, "cs": csharp}
+LANGUAGES = {"c": c, "rs": rust, "go": go, "java": java, "cs": csharp, "kt": kotlin}
 RECORDERS = (
     "c_recorder.h",
     "c_recorder.c",
@@ -24,6 +24,8 @@ RECORDERS = (
     "go_norace.go",
     "JavaRecorder.java",
     "CodemapRecorder.cs",
+    "KotlinCoroutines.java",
+    "DebugProbesKt.java",
 )
 LEAVE_OUT = {
     "node_modules",
@@ -67,7 +69,10 @@ def recorders_mark():
     """Changes whenever what we add does, so that a newer codemap never reuses what an older one built."""
     parts = (
         [("codemap.recorders", n) for n in RECORDERS]
-        + [("codemap.compiled", n) for n in ("insert.py", "c.py", "rust.py", "go.py", "java.py", "csharp.py")]
+        + [
+            ("codemap.compiled", n)
+            for n in ("insert.py", "c.py", "rust.py", "go.py", "java.py", "csharp.py", "kotlin.py")
+        ]
         + [("codemap.readers", n) for n in ("definitions.py", "syntax.py")]
     )
     return hashlib.sha256(b"".join(pkgutil.get_data(*p) for p in parts)).hexdigest()
@@ -83,11 +88,15 @@ def is_program(path):
 
 
 def built_folder(path):
-    """An old build folder: CMake, Meson and Ninja all leave their own files in theirs. A .NET one is next to its project."""
-    if os.path.basename(path) in ("bin", "obj"):
-        beside = os.listdir(os.path.dirname(path))
-        if any(n.endswith((".csproj", ".fsproj", ".vbproj")) for n in beside):
-            return True
+    """An old build folder: CMake, Meson and Ninja all leave their own files in theirs. .NET and Gradle put theirs next to the project."""
+    ends = {
+        "bin": ".csproj .fsproj .vbproj",
+        "obj": ".csproj .fsproj .vbproj",
+        "build": "build.gradle build.gradle.kts",
+    }
+    ends = tuple(ends.get(os.path.basename(path), "").split())
+    if ends and any(n.endswith(ends) for n in os.listdir(os.path.dirname(path))):
+        return True
     return any(
         os.path.exists(os.path.join(path, n))
         for n in ("CMakeCache.txt", "CMakeFiles", "build.ninja", "CACHEDIR.TAG", "meson-info")
@@ -287,6 +296,7 @@ class Copy:
                 for r in self.roots
                 if r != self.single and rust.usable(r, self.tomls, self.roots)
             }
+        self.build_parts = kotlin.build_parts(self.p) if "kt" in langs else set()
         if "cs" in langs:
             csharp.learn(f for f in self.p.files.values() if f.lang == "cs")
         if "go" in langs:
@@ -325,6 +335,8 @@ class Copy:
         if lang == "rs" and not self.single and not rust.usable(rel, self.tomls, self.roots):
             return None
         if lang == "go" and not self.module_of(rel) or rel.endswith(("module-info.java", "package-info.java")):
+            return None
+        if lang == "kt" and not kotlin.runs_on_java(rel, self.build_parts):
             return None
         if 0 in left:
             self.inserter.places.pop(rel, None)
@@ -365,7 +377,11 @@ class Copy:
             recorder = os.path.join(self.tools, "csharp", "CodemapRecorder.cs")
             self.write(recorder, get("CodemapRecorder.cs"))
             self.write(os.path.join(self.tools, "csharp", "codemap.targets"), csharp.TARGETS % recorder)
-        if "java" in langs:
+        if "kt" in langs:
+            for n, words in dict(kotlin.STUBS, **{n: get(ours) for n, ours in kotlin.SOURCES.items()}).items():
+                self.write(os.path.join(self.tools, "kotlin", n), words)
+            self.write(os.path.join(self.tools, "kotlin", "codemap.gradle"), kotlin.GRADLE % self.recorder_jar())
+        elif "java" in langs:
             recorder = os.path.join(self.tools, "java", "codemaprec", "JavaRecorder.java")
             self.write(recorder, get("JavaRecorder.java"))
             for d in {
@@ -382,6 +398,9 @@ class Copy:
                 self.write(path, java.WRAPPER % (javac, recorder, javac))
                 os.chmod(path, 0o755)
 
+    def recorder_jar(self):
+        return os.path.join(self.tools, "kotlin", "codemaprec.jar").replace("\\", "/")
+
     # ── when a build stops at something we added ──
     def give_way(self, said, home):
         """Finds the files named in the build's errors and stops recording what it stopped at. False if there's nothing left to try."""
@@ -389,6 +408,8 @@ class Copy:
         for name, line in dict.fromkeys(
             re.findall(r"([\w./+@\\-]+\.(?:c|cc|cpp|cxx|h|hh|hpp|rs|go|java|inl|ipp|tpp)):\[?(\d+)", said)
             + re.findall(r"^\s*(.+?\.cs)\((\d+),\d+\): error ", said, re.M)
+            + re.findall(r"^e: (?:file://)?(.+?\.kt):(\d+):\d+", said, re.M)
+            + re.findall(r"^(.+?\.kt):(\d+):\d+: error: ", said, re.M)
         ):
             rel = self.find(name, home)
             places = self.inserter.places.get(rel)

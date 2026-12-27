@@ -7,11 +7,12 @@ import shutil
 import subprocess
 import sys
 import time
+import zipfile
 
 from .. import ui
 from ..paths import join
 from ..ui import clean, dim, say, warn
-from . import c, insert, php
+from . import c, insert, kotlin, php
 from .copy import Copy
 
 BUILD_TOOLS = {
@@ -83,7 +84,7 @@ def kind_of(argv):
         return "steps"
     if ext in c.EXTS:
         return "c file"
-    if ext in (".rs", ".go", ".java"):
+    if ext in (".rs", ".go", ".java", ".kt"):
         return ext[1:] + " file"
     words = [a for a in argv[1:] if not a.startswith(("+", "-"))]
     if name == "cargo" and words:
@@ -163,26 +164,30 @@ class Builder:
         return subprocess.run(["php", "-n", "-l", path], capture_output=True).returncode == 0
 
     # ── everything that is built ──
-    def languages(self, kind):
-        return {
+    def languages(self, kind, argv):
+        known = {
             "c file": {"c"},
             "rs file": {"rs"},
             "go file": {"go"},
             "java file": {"java"},
+            "kt file": {"kt", "java"},
             "cargo run": {"rs", "c"},
             "cargo test": {"rs", "c"},
             "go run": {"go"},
             "cs file": {"cs"},
             "dotnet run": {"cs"},
             "dotnet test": {"cs"},
-        }.get(kind) or {f.lang for f in self.p.files.values()} & {"c", "rs", "go", "java", "cs"}
+        }.get(kind)
+        gradle = os.path.basename(argv[0]) in ("gradle", "gradlew")  # the only build tool Kotlin is followed with
+        built = {"c", "rs", "go", "java", "cs"} | ({"kt"} if gradle else set())
+        return known or {f.lang for f in self.p.files.values()} & built
 
     def ready(self, argv, home):
         """(command, folder, settings), or None if this command needs nothing from us."""
         kind = kind_of(argv)
         if not kind:
             return None
-        langs = self.languages(kind)
+        langs = self.languages(kind, argv)
         if os.name == "nt":
             if kind not in ("steps", "in copy", "dotnet run", "dotnet test"):
                 sys.exit(
@@ -287,6 +292,9 @@ class Builder:
             if os.environ.get(k):  # the person's own settings, such as suppressions, still count
                 extra[k] += (" " if k == "GORACE" else ":") + os.environ[k]
         cpp = any(r.endswith((".cc", ".cpp", ".cxx")) for r in self.copy.inserter.places)
+        if "kt" in self.copy.langs:
+            both = any(r.endswith(".java") for r in self.copy.inserter.places)
+            extra["CODEMAP_JVM"] = "Kotlin + Java" if both else "Kotlin"
         return dict(extra, CODEMAP_LANG="C++" if cpp else "C")
 
     def build(self, commands, there, env=None, again=None):
@@ -375,6 +383,8 @@ class Builder:
             race = ["-race"] if self.used_checks == "races" else []
             argv = argv[:2] + race + argv[2:]
             self.build([argv[:2] + ["-run", "^$"] + argv[2:]], there)
+        if "kt" in self.copy.langs:
+            argv = self.gradle(argv, there)
         env = {k: v for k, v in self.env.items() if os.environ.get(k) != v}
         env.update(self.running())
         return argv, there, env
@@ -542,3 +552,70 @@ class Builder:
             i += 1 + takes
         self.build([["dotnet", "build"] + given], there)
         return self.do_in_copy(argv, there, rel)
+
+    # ── Kotlin ──
+    def recorder_jar(self):
+        """The recorder for Kotlin and Java, ready to use. Made once for each copy."""
+        jar, folder = self.copy.recorder_jar(), os.path.join(self.copy.tools, "kotlin")
+        if os.path.exists(jar):
+            return jar
+        javac = shutil.which("javac") or os.path.join(os.environ.get("JAVA_HOME", ""), "bin", "javac")
+        if not os.path.exists(javac):
+            raise CannotBuild("Following Kotlin needs a JDK, and I can't find 'javac'. Is one installed?")
+        classes = os.path.join(folder, "classes")
+        command = [javac, "-nowarn", "-encoding", "UTF-8", "-d", classes] + sorted([*kotlin.STUBS, *kotlin.SOURCES])
+        if self.run(command[:1] + ["--release", "8"] + command[1:], folder)[0]:  # too old or too new to know Java 8
+            code, said = self.run(command, folder)
+            if code:
+                raise CannotBuild(said)
+        with zipfile.ZipFile(jar + ".new", "w") as z:
+            for d, _, names in os.walk(classes):
+                for n in names:
+                    rel = os.path.relpath(os.path.join(d, n), classes).replace(os.sep, "/")
+                    if rel.startswith("codemaprec/") or "DebugProbesKt" in rel:
+                        z.write(os.path.join(d, n), rel)
+        os.replace(jar + ".new", jar)
+        return jar
+
+    def gradle(self, argv, there):
+        """Compiles first, so that anything the compiler turns down can be taken out. Then runs what you asked for."""
+        self.recorder_jar()
+        homes = [os.environ.get("GRADLE_USER_HOME") or os.path.expanduser("~/.gradle"), there, self.copy.dir]
+        extra = ["--no-daemon", "--no-build-cache", "-I", os.path.join(self.copy.tools, "kotlin", "codemap.gradle")]
+        extra += ["-Pkotlin.compiler.execution.strategy=in-process", "-Dorg.gradle.configuration-cache=false"]
+        extra.append("-Dorg.gradle.jvmargs=" + kotlin.memory([os.path.join(d, "gradle.properties") for d in homes]))
+        self.build([argv + extra + ["-Pcodemap.compile=true"]], there)
+        return argv + extra
+
+    def do_kt_file(self, argv, there, rel):
+        main = self.p.files.get(os.path.normpath(join(rel, argv[0])).replace(os.sep, "/"))
+        if not main:
+            raise CannotBuild("There's no file called %s here." % argv[0])
+        kotlinc, lib = os.path.realpath(shutil.which("kotlinc") or ""), None
+        for up in range(1, 4):
+            for sub in ("lib", os.path.join("libexec", "lib")):
+                home = os.path.join(kotlinc, *[".."] * up, sub)
+                if not lib and os.path.exists(os.path.join(home, "kotlin-stdlib.jar")):
+                    lib = os.path.normpath(home)
+        if not lib:
+            raise CannotBuild("I can't find 'kotlinc' and Kotlin's own library next to it. Is Kotlin installed?")
+        files, todo = [], [main.rel]
+        while todo:  # the file, and every file it uses
+            f = self.p.files.get(todo.pop())
+            if f and f.lang in ("kt", "java") and f.rel not in files:
+                files.append(f.rel)
+                todo += list(f.out)
+        jars = [self.recorder_jar(), os.path.join(lib, "kotlin-stdlib.jar")]
+        if any("kotlinx.coroutines" in self.p.files[r].src for r in files):
+            jars.append(os.path.join(lib, "kotlinx-coroutines-core-jvm.jar"))
+        jars += [j for j in os.environ.get("CLASSPATH", "").split(os.pathsep) if j]
+        out = os.path.join(self.copy.base, "out", "kotlin")
+        shutil.rmtree(out, ignore_errors=True)
+        steps = [["kotlinc"] + files + ["-nowarn", "-d", out, "-cp", os.pathsep.join(jars)]]
+        java = [r for r in files if r.endswith(".java")]
+        if java:
+            steps.append(["javac", "-g", "-nowarn", "-d", out, "-cp", os.pathsep.join(jars + [out])] + java)
+        self.build(steps, self.copy.dir)
+        name = [kotlin.main_class(main.src, main.base)] + argv[1:]
+        classpath = os.pathsep.join([jars[0], out] + jars[1:])
+        return ["java", "-cp", classpath] + name, os.path.join(self.p.root, rel), self.running()

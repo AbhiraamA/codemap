@@ -11,6 +11,8 @@ import re
 from ..ui import plural
 
 FRAME = re.compile(r"^\s*#\d+ (?:0x[0-9a-f]+ in )?(.*?)\s+((?:/|[A-Za-z]:)[^:\n]+|[^\s:()]+):(\d+)(?::\d+)?(?:\s|$)")
+NAMED = re.compile(r"[\w$]+(\.[\w$]+)+(: .*)?$")
+SHORT = re.compile(r"^(java\.(lang|util)|kotlin|System)\.")
 GO_FRAME = re.compile(r"^\s+((?:/|[A-Za-z]:)[^:\n]+\.go):(\d+) \+0x")
 
 MEMORY = {
@@ -125,16 +127,28 @@ class ProblemReader:
             self.said[n] = ["", 0]
             return self.panic(line, said[0].group(1), int(said[0].group(2)))
         m = re.match(
-            r"(?:panic|fatal error): (.*)|Exception in thread \"[^\"]*\" ([\w.$]+(?:: .*)?)$|Unhandled exception\. (.*)",
+            r"(?:panic|fatal error): (.*)|Exception in thread \"[^\"]*\" (.*)|Unhandled exception\. (.*)",
             line,
         )
         if m:  # Go, Java and C#: the reason comes first, then the steps that led there
-            self.said[n] = [re.sub(r"^(java\.(lang|util)|System)\.", "", m.group(1) or m.group(2) or m.group(3)), 40]
+            why = m.group(1) or m.group(3) or m.group(2)
+            if m.group(2) is not None and not NAMED.match(why):
+                why = None  # Gradle can put something else the program printed in the middle of this line
+            self.said[n] = [why and SHORT.sub("", why), 40]
+        elif said[1] and said[0] is None:
+            self.said[n] = [SHORT.sub("", line) if NAMED.match(line) else None, said[1] - 1]
         elif said[1]:
             at = re.match(r"\s+((?:/|[A-Za-z]:)[^:]+\.go):(\d+)", line) or re.match(
                 r"\s+at ([\w.$/]+)\(\w+\.java:(\d+)\)", line
             )
             at = at or re.match(r"\s+at .* in (.*\.cs):line (\d+)$", line)
+            kt = re.match(r"\s+at (?:[\w.$@-]+/)*([\w.$]+)\((\w+\.kt):(\d+)\)", line)
+            if kt:  # a Kotlin file can be in any folder, whatever its package is
+                package = re.sub(r"\.?\w+\.[\w$]+$", "", kt.group(1)).replace(".", "/")
+                paths = [package + "/" + kt.group(2)] * bool(package) + [kt.group(2)]
+                hit = any(self.panic(said[0], p, int(kt.group(3))) for p in paths)
+                self.said[n] = ["", 0] if hit else [said[0], said[1] - 1]
+                return
             path = at and (
                 at.group(1)
                 if at.group(1).endswith((".go", ".cs"))
