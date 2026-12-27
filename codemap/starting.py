@@ -59,6 +59,12 @@ def start_commands(p):
             add(d, ["cargo", "run"], "Rust program", 1)
         if any(has(d, n) and "shiny" in p.read(join(d, n)) for n in ("app.R", "server.R")) or has(d, "ui.R"):
             add(d, ["Rscript", "-e", "shiny::runApp()"], "Shiny app", 0)
+        if has(d, "mix.exs"):
+            text = p.read(join(d, "mix.exs"))
+            if re.search(r"\{:phoenix,|\bphoenix:", text):
+                add(d, ["mix", "phx.server"], "Phoenix app", 0)
+            elif re.search(r"\bmod:\s*\{", text):
+                add(d, ["mix", "run", "--no-halt"], "Elixir application", 1)
         if has(d, "config.ru"):
             add(
                 d,
@@ -140,7 +146,12 @@ def start_commands(p):
     if not any(r[0] < 1 for r in found) or not found:
         for t in p.triggers:
             f = p.files[t[2]]
-            if t[0] == "Main programs" and not f.test and f.lang in ("py", "js", "rb", "php", "r"):
+            if (
+                t[0] == "Main programs"
+                and not f.test
+                and f.lang
+                in ("py", "js", "rb", "php", "r") + (("ex", "erl") if f.rel.endswith((".exs", ".escript")) else ())
+            ):
                 add("", [f.rel], "script", 2)
         for rel in sorted(p.entry_hint):
             if p.files[rel].lang == "js" and not p.files[rel].test:

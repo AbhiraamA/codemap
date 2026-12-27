@@ -22,7 +22,7 @@ class BraceReader(Definitions, Imports, Triggers):
 
     def __init__(self, p):
         self.p = p
-        self.files = [f for f in p.files.values() if f.lang not in ("py", "r")]
+        self.files = [f for f in p.files.values() if f.lang not in ("py", "r", "ex", "erl")]
         self.owners = {}
 
     def run(self):

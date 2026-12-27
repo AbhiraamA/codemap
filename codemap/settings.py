@@ -29,6 +29,11 @@ LANGS = {
     ".rb": "rb",
     ".php": "php",
     ".r": "r",
+    ".ex": "ex",
+    ".exs": "ex",
+    ".erl": "erl",
+    ".hrl": "erl",
+    ".escript": "erl",
 }
 
 
@@ -59,6 +64,11 @@ LANG_NAMES = {
     ".rb": "Ruby",
     ".php": "PHP",
     ".r": "R",
+    ".ex": "Elixir",
+    ".exs": "Elixir",
+    ".erl": "Erlang",
+    ".hrl": "Erlang",
+    ".escript": "Erlang",
 }
 
 
@@ -98,6 +108,7 @@ SKIP_DIRS = {
     "obj",
     "renv",
     "packrat",
+    "_build",
 }
 
 

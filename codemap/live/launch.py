@@ -13,11 +13,13 @@ import time
 from ..compiled.build import BUILD_TOOLS, Builder, kind_of
 from ..compiled.copy import is_program
 from ..project import Project
-from ..recorders.install import write_recorders
+from ..recorders.install import compile_erlang, erlang_flags, write_recorders
 from ..settings import SKIP_DIRS
 from ..ui import clean
 
 POSIX = os.name != "nt"
+BEAM_TOOLS = ("mix", "elixir", "iex", "rebar3", "erl", "escript")
+BEAM_FILES = (".exs", ".erl", ".escript")
 
 
 def split_programs(words):
@@ -49,6 +51,11 @@ class Launcher:
             "NODE_OPTIONS": ('--require "%s" --experimental-vm-modules' % at("node_recorder.cjs"), " ", False),
             "RUBYOPT": ("-r" + at("ruby_recorder.rb"), " ", False),
         }
+        if self.uses_erlang():
+            if compile_erlang(self.folder):
+                joins["ERL_AFLAGS"] = (erlang_flags(self.folder), " ", False)
+            elif shutil.which("erl"):
+                print("Elixir and Erlang can only be shown live with Erlang 27 or newer.", file=sys.stderr)
         for k, (v, sep, first) in joins.items():
             old = env.get(k)
             env[k] = v if not old else v + sep + old if first else old + sep + v
@@ -71,6 +78,15 @@ class Launcher:
             for k in list(own) + list(joins) + list(r) + list(otel):
                 fh.write("export %s=%s\n" % (k, shlex.quote(env[k])))
         return env
+
+    def uses_erlang(self):
+        """Is there any Elixir or Erlang here? If not, there's no need to spend time on its recorder."""
+        words = [w for w in self.o.rest or () if isinstance(w, str)]
+        folders = {self.root, os.getcwd()} | {os.path.join(self.root, w[1:]) for w in words if w.startswith("@")}
+        return (
+            any(os.path.basename(w).split(".")[0] in BEAM_TOOLS or w.endswith(BEAM_FILES) for w in words)
+            or any(os.path.exists(os.path.join(d, n)) for d in folders for n in ("mix.exs", "rebar.config"))
+        )  # fmt: skip
 
     # ── working out what to run ──
     def plan(self, programs):
@@ -176,7 +192,9 @@ class Launcher:
             return argv[0], ["node"] + argv
         if ext in (".rb", ".php", ".r"):
             return argv[0], [{".rb": "ruby", ".php": "php", ".r": "Rscript"}[ext]] + argv
-        if argv[0] in ("node", "ruby", "npm", "npx", "go", "java", "php", "Rscript") and len(argv) > 1:
+        if ext in BEAM_FILES:
+            return argv[0], ["elixir" if ext == ".exs" else "escript"] + argv
+        if argv[0] in ("node", "ruby", "npm", "npx", "go", "java", "php", "Rscript") + BEAM_TOOLS and len(argv) > 1:
             return " ".join(argv[:3]), argv
         return argv[0], argv
 

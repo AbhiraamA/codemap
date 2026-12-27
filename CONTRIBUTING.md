@@ -11,7 +11,7 @@ python tools/single_file.py                    make dist/codemap.pyz
 ruff check . && ruff format .                  tidy up before you commit
 ```
 
-Tests for a language are skipped if its compiler isn't installed.
+Tests for a language are skipped if its compiler isn't installed. Elixir and Erlang need Erlang 27 or newer.
 
 ## How it fits together
 
