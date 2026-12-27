@@ -400,9 +400,9 @@
     let at = false, ended = false;
     const off = (why) => { if (!ended) { ended = true; write('browser', 'off', String(why).slice(0, 300)); } };
     const passes = fns.push({ rel: 'dev server', line: 0, name: 'passes it on' }) - 1;
-    const using = require(path.join(__dirname, 'browser_vite.cjs')).attach({
-      to: env.CODEMAP_PAGE, root: ROOT, mine, off, oldest: '22.15', cache: path.join(DIR, 'vite-' + process.pid),
-      attached() { at = true; write('browser', 'on', 'vite'); },
+    const cm = {
+      to: env.CODEMAP_PAGE, root: ROOT, mine, off, oldest: '22.15 or newer (23.5 for version 23)', cache: path.join(DIR, 'vite-' + process.pid),
+      attached(name) { at = true; write('browser', 'on', name || 'vite'); },
       trouble(e) { off((e && e.message) || e); },
       skip(rel) { write('skip', rel); },
       quietly: (f) => als.exit(f),
@@ -417,10 +417,11 @@
         };
         als.run(me, go);
       },
-    });
-    if (using) {
+    };
+    if (path.basename(process.argv[1] || '') === 'browser_plain.cjs') globalThis.__codemapPlain = cm;
+    else if (require(path.join(__dirname, 'browser_vite.cjs')).attach(cm)) {
       const from = net.Server.prototype.listen;
-      net.Server.prototype.listen = function (...a) { this.once('listening', () => { setTimeout(() => { if (!at) off('its settings are read in a way I don\'t know'); }, 3000).unref(); }); return from.apply(this, a); };
+      net.Server.prototype.listen = function (...a) { this.once('listening', () => { setTimeout(() => { if (!at) off('its settings are read in a way I don\'t know'); }, 500).unref(); }); return from.apply(this, a); };
     }
   } catch (e) { write('browser', 'off', String((e && e.message) || e).slice(0, 300)); }
   process.on('exit', () => { tick(Date.now()); if (fd !== null) write('bye'); });

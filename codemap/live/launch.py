@@ -171,6 +171,8 @@ class Launcher:
             ] + argv[1:]
         if ext in (".js", ".mjs", ".cjs", ".ts", ".mts"):
             return argv[0], ["node"] + argv
+        if ext in (".html", ".htm"):  # a plain page: we send it to the browser ourselves
+            return argv[0], ["node", "--expose-internals", os.path.join(self.folder, "browser_plain.cjs")] + argv
         if ext in (".rb", ".php"):
             return argv[0], [{".rb": "ruby", ".php": "php"}[ext]] + argv
         if argv[0] in ("node", "ruby", "npm", "npx", "go", "java", "php") and len(argv) > 1:

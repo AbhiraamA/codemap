@@ -36,14 +36,16 @@ function nameOf(n, up, key, owner) {
   return null;
 }
 
-/* code, its syntax tree and its source map -> the same code with recording added, on the same lines, and a map back. */
-function instrument(code, tree, map, rel, prefix) {
+/* code, its syntax tree and its source map -> the same code with recording added, on the same lines, and a map back.
+   `more`: text to go first; `mark`, to tell scripts apart that share one set of names; `above`, lines of the file before this. */
+function instrument(code, tree, map, rel, more = {}) {
+  const mark = more.mark || '', cm = '__cm' + mark, first = '__cmf' + mark, ready = '__cmg' + mark;
   const at = finder(code), origins = map && map.mappings ? new Module.SourceMap({ version: 3, names: [], ...map }) : null;
   const component = /\.(vue|svelte|astro)$/.exec(rel), own = path.basename(rel).replace(/\.\w+$/, '');
   const lineOf = (pos) => {
     if (pos == null) return null;
     const [l, c] = at(pos);
-    if (!origins) return l + 1;
+    if (!origins) return l + 1 + (more.above || 0);
     const e = origins.findEntry(l, c);
     return e && e.generatedLine === l && e.originalLine != null ? e.originalLine + 1 : null;
   };
@@ -79,21 +81,21 @@ function instrument(code, tree, map, rel, prefix) {
       else if (name && line) {
         const given = [];
         if (args) n.params.forEach((p) => names(p, given));
-        body(n, `const ${v}=__cm.i(__cmf+${made.length},${given.length ? `{${[...new Set(given)].join(',')}}` : 'null'}${from ? ',' + from : ''});try{`,
-          `}catch($e){throw __cm.x(${v},$e)}finally{__cm.o(${v})}`, `__cm.r(${v},`);
+        body(n, `const ${v}=${ready}().i(${first}+${made.length},${given.length ? `{${[...new Set(given)].join(',')}}` : 'null'}${from ? ',' + from : ''});try{`,
+          `}catch($e){throw ${cm}.x(${v},$e)}finally{${cm}.o(${v})}`, `${cm}.r(${v},`);
         made.push([line, name]);
         stack.push({ v, name });
       } else if ((from || n.async) && calls(n.body)) {  // a nameless callback: what it calls belongs to whoever made it
         const w = '$cn' + cuts.length;
-        if (n.async) { body(n, `const ${w}=__cm.s(${from || ''});try{`, `}finally{__cm.t(${w})}`); stack.push({ v: w, silent: true }); }
-        else { body(n, `const ${w}=__cm.n(${from});try{`, `}finally{__cm.q(${w})}`); stack.push({ v: from, quiet: true }); }
+        if (n.async) { body(n, `const ${w}=${ready}().s(${from || ''});try{`, `}finally{${cm}.t(${w})}`); stack.push({ v: w, silent: true }); }
+        else { body(n, `const ${w}=${cm}.n(${from});try{`, `}finally{${cm}.q(${w})}`); stack.push({ v: from, quiet: true }); }
       } else stack.push(null);
     } else {
       const me = stack[stack.length - 1];
       if (me && !me.quiet) {
-        if (n.type === 'ReturnStatement' && n.argument && !me.silent) { cut(n.start + 6, 1, ` __cm.r(${me.v},(`); cut(n.argument.end, -1, '))'); }
-        else if (n.type === 'AwaitExpression') { cut(n.start, 1, `__cm.k(${me.v},`); cut(n.argument.start, 1, `__cm.z(${me.v},(`); cut(n.end, -1, ')))'); }
-        else if (n.type === 'CatchClause') cut(n.body.start + 1, 1, `__cm.k(${me.v});`);
+        if (n.type === 'ReturnStatement' && n.argument && !me.silent) { cut(n.start + 6, 1, ` ${cm}.r(${me.v},(`); cut(n.argument.end, -1, '))'); }
+        else if (n.type === 'AwaitExpression') { cut(n.start, 1, `${cm}.k(${me.v},`); cut(n.argument.start, 1, `${cm}.z(${me.v},(`); cut(n.end, -1, ')))'); }
+        else if (n.type === 'CatchClause') cut(n.body.start + 1, 1, `${cm}.k(${me.v});`);
       }
     }
     for (const k in n) {
@@ -119,7 +121,10 @@ function instrument(code, tree, map, rel, prefix) {
     }
     out += s;
   };
-  put(`${prefix || ''}var __cm=globalThis.__codemapPage||${ALONE},__cmf=__cm.f(${ascii(rel)},${ascii(made)});`);
+  // A function can be called before its own file has run, when files import each other. So this is a function, too.
+  const start = `${more.first || ''}var ${cm},${first};function ${ready}(){if(!${cm}){${cm}=globalThis.__codemapPage||${ALONE};${first}=${cm}.f(${ascii(rel)},${ascii(made)})}return ${cm}}`;
+  const rules = (tree.directives || tree.body.filter((x) => x.directive)).slice(-1)[0];
+  if (rules) cuts.unshift([rules.end, 1, ';' + start]); else put(start);
   for (const [pos, , text] of cuts) { put(code.slice(p, pos), p); put(text); p = pos; }
   put(code.slice(p), p);
   let sl = 0, sc = 0;
@@ -146,12 +151,12 @@ const pageScript = () => fs.readFileSync(path.join(__dirname, 'browser_page.js')
 function answer(req, res, state) {
   const url = String(req.url || '').split('?')[0], i = url.indexOf(MARK);
   if (i < 0) return false;
-  const what = url.slice(i + MARK.length), local = HERE.test(req.socket.remoteAddress || '');
+  const what = url.slice(i + MARK.length), local = HERE.test(req.socket.remoteAddress || '') && req.headers['sec-fetch-site'] !== 'cross-site';
   const done = (code, type, body) => { res.statusCode = code; if (type) res.setHeader('Content-Type', type); res.setHeader('Cache-Control', 'no-store'); res.end(body || ''); };
   if (what === 'page.js') {
-    // Another device on the network gets the app, but not the recording: its events couldn't reach codemap anyway.
+    // Another device on the network, or another website, gets nothing from us. The app works there as usual.
     const where = { direct: state.to, same: url.slice(0, i) + MARK + state.to.split('/').pop(), relay: !!state.relay };
-    done(200, 'text/javascript; charset=utf-8', local ? pageScript().replace('__WHERE__', () => JSON.stringify(where)) : '');
+    done(200, 'text/javascript; charset=utf-8', local ? `try{${pageScript().replace('__WHERE__', () => JSON.stringify(where))}\n}catch{}` : '');
     return true;
   }
   if (what !== state.to.split('/').pop() || req.method !== 'POST') { done(404); return true; }
@@ -174,7 +179,8 @@ function answer(req, res, state) {
 function plugin(cm) {
   let importable = null;
   const state = { to: cm.to, relay: false, quietly: cm.quietly };
-  const safe = (f) => function (...a) { try { return f.apply(this, a); } catch (e) { cm.trouble(e); return undefined; } };
+  const lost = (e) => { cm.trouble(e); return undefined; };
+  const safe = (f) => function (...a) { try { const r = f.apply(this, a); return r && typeof r.then === 'function' ? r.catch(lost) : r; } catch (e) { return lost(e); } };
   const followed = (file) => file.startsWith(cm.root) && SCRIPT.test(file) && cm.mine(file);
   return {
     name: 'codemap', enforce: 'post', apply: (c, env) => env.command === 'serve' && !env.isPreview,
@@ -213,7 +219,7 @@ function plugin(cm) {
       try {
         // Pages that another program writes don't get our script through their HTML, so each file asks for it as well.
         if (importable === null) importable = !!(await this.resolve(MARK + 'page.js').catch(() => null));
-        const got = instrument(code, this.parse(code), this.getCombinedSourcemap(), rel, importable ? `import ${JSON.stringify(MARK + 'page.js')};` : '');
+        const got = instrument(code, this.parse(code), this.getCombinedSourcemap(), rel, { first: importable ? `import ${JSON.stringify(MARK + 'page.js')};` : '' });
         if (!got) return undefined;
         this.parse(got.code);                          // if what we made isn't valid, the script runs as it was
         return { code: got.code, map: got.map };
@@ -230,7 +236,7 @@ function attach(cm) {
   const args = process.argv.slice(2), word = args.find((a, i) => !a.startsWith('-') && !/^(-c|--config|--port|--mode|-m|-l|--logLevel|--base|--host|--open)$/.test(args[i - 1] || ''));
   if (!CLI.test(process.argv[1] || '')) return false;
   if (/^(build|preview|optimize)$/.test(word || '') || args.some((a) => /^(-h|--help|-v|--version)$/.test(a))) return false;
-  if (!Module.registerHooks) { cm.off(`it needs Node ${cm.oldest} or newer, and this is ${process.version}`); return false; }
+  if (!Module.registerHooks) { cm.off(`it needs Node ${cm.oldest}, and this is ${process.version}`); return false; }
   const add = (settings) => async (...a) => {
     const c = typeof settings === 'function' ? await settings.apply(undefined, a) : await settings;
     try { if (c && typeof c === 'object') { cm.base = c.base && /^\//.test(c.base) ? c.base : '/'; return { ...c, plugins: [...(Array.isArray(c.plugins) ? c.plugins : c.plugins ? [c.plugins] : []), plugin(cm)] }; } } catch (e) { cm.trouble(e); }

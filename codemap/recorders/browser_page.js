@@ -121,6 +121,7 @@
   function end(me, kind, data) {
     if (me.call !== null) say('step', kind, me.call, me.id, null, -1, now(), data);
     const root = me.root;
+    if (root) root.last = now();
     if (root && --root.open <= 0 && root.finish) later(root.finish, 0);
   }
   const cm = {
@@ -178,8 +179,8 @@
   function root(label, always, from) {                 // something that sets off everything after it
     if (!named.has(label)) { if (named.size > 300) label = label.split(' ')[0]; if (!named.has(label)) named.set(label, name(PAGE, 0, label)); }
     const me = { id: named.get(label), call: null, open: 0, root: null, done: false };
-    me.wake = () => { me.wake = null; me.call = ++calls; known(me.id); say('step', 'calls', me.call, me.id, null, -1, from || now(), ''); };
-    me.finish = () => { if (!me.done && me.open <= 0 && !me.wake) { me.done = true; say('step', 'gives back', me.call, me.id, null, -1, now(), ''); } };
+    me.wake = () => { me.wake = null; me.last = now(); me.call = ++calls; known(me.id); say('step', 'calls', me.call, me.id, null, -1, from || now(), ''); };
+    me.finish = () => { if (!me.done && me.open <= 0 && !me.wake) { me.done = true; say('step', 'gives back', me.call, me.id, null, -1, me.last || now(), ''); } };
     if (always) me.wake();
     return me;
   }
@@ -272,6 +273,6 @@
   loading = root('page loads', true, performance.timeOrigin / 1000);
   loading.open = 1;
   say('out', loading.call, loading.id, location.hostname.replace(/^\[|\]$/g, ''), +location.port || (location.protocol === 'https:' ? 443 : 80), ('GET ' + location.pathname).slice(0, 70), performance.timeOrigin / 1000);
-  const loaded = () => later(() => { const l = loading; loading = null; l.open--; l.finish(); }, 0);
+  const loaded = () => later(() => { const l = loading; loading = null; l.open--; l.last = now(); l.finish(); }, 0);
   if (document.readyState === 'complete') loaded(); else window.addEventListener('load', loaded, { once: true });
 })(__WHERE__);

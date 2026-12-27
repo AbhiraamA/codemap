@@ -11,6 +11,7 @@ FILES = {
     "ruby_recorder.rb": "ruby_recorder.rb",
     "browser_page.js": "browser_page.js",
     "browser_vite.cjs": "browser_vite.cjs",
+    "browser_plain.cjs": "browser_plain.cjs",
     "browser_empty.config.mjs": "browser_empty.config.mjs",
 }
 
