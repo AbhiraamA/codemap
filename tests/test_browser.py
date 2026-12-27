@@ -442,6 +442,19 @@ class PlainScripts(BrowserTest):
         out = self.shop(lambda b: b.click("#leave") or time.sleep(0.5))
         self.check(out, "submit #away", "POST /api/leave")
 
+    def test_leaving_by_a_link(self):
+        self.write("index.html", """
+            <!doctype html><title>Shop</title>
+            <button id="old">x</button><a id="out" href="/elsewhere">Out</a><p id="n"></p>
+            <script type="module" src="/main.ts"></script>
+            """)  # fmt: skip
+        self.write("main.ts", """
+            function lastWord(text: string) { document.getElementById('n')!.textContent = text }
+            document.getElementById('out')!.addEventListener('click', () => lastWord('bye'))
+            """)  # fmt: skip
+        out = self.shop(lambda b: b.click("#out") or time.sleep(0.5))
+        self.check(out, 'click "Out"', 'lastWord()  text="bye"', "GET /elsewhere")
+
     def test_strict_page(self):
         """The page may only talk to its own server, so events have to go through that."""
         rules = "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws:"
@@ -482,15 +495,20 @@ class HotReload(BrowserTest):
                 fh.write(text)
 
         def act(b):
+            # On Linux, Vite pays no attention to a change that comes within 50 ms of one it has just noticed, and never looks
+            # again. So the last of a quick series can be missed, as often without codemap as with it (compare.py counts
+            # them). No one saves that fast, so each series ends with one more after a tenth of a second. That has to arrive.
             b.run("window.stayed = true")
             version = 1
-            for edits, gap in ((1, 0), (8, 0), (8, 0.02), (6, 0.08), (3, 0.2)):
-                for _ in range(edits):
+            for edits, gap in ((0, 0), (8, 0), (8, 0.02), (30, 0.01), (6, 0.08), (3, 0.2)):
+                for last in [False] * edits + [True]:
+                    time.sleep(0.1 if last else 0)
                     version += 1
                     save(original.replace("Orders v1", "Orders v%d" % version))
                     time.sleep(gap)
                 self.assertTrue(b.reads("#title", "Orders v%d" % version), "an edit never reached the page")
             moved = original.replace("async function add", "// one\n// two\nasync function add", 1)
+            time.sleep(0.1)
             save(moved.replace("Orders v1", "Orders moved"))
             self.assertTrue(b.reads("#title", "Orders moved"))
             self.assertTrue(b.run("return window.stayed === true"), "the page was loaded again")
@@ -694,10 +712,17 @@ class NextJs(BrowserTest):
     def mine(self):
         return {k: v for k, v in self.everything().items() if k.split(os.sep)[0] not in (".next", "node_modules")}
 
+    def react_starts(self, b):
+        """Next sends a finished page first, and its buttons do nothing until React has started in the browser. That's so
+        without codemap too: tests/browser/compare.py counts clicks before and after, with and without it."""
+        started = "Object.keys(document.querySelector('#add') || {}).some((k) => k.startsWith('__reactProps'))"
+        self.assertTrue(b.until(started), "React never started")
+
     def dev(self, *args, env=None, sabotage=None):
         port, before = free_port(), self.mine()
 
         def act(b):
+            self.react_starts(b)
             b.click("#add")
             self.assertTrue(b.reads("#n", "1"), "clicking did nothing")
             b.click("#greet")
@@ -778,8 +803,7 @@ class NextJs(BrowserTest):
         b = Browser()
         try:
             b.go(at)
-            self.assertTrue(b.until("!!document.querySelector('#add')"))
-            time.sleep(0.5)
+            self.react_starts(b)
             b.click("#add")
             self.assertTrue(b.reads("#n", "1"))
         finally:
@@ -1004,6 +1028,16 @@ class FromPages(unittest.TestCase):
         self.assertEqual(self.got(), [])
         self.assertEqual(self.send(self.FN, self.CALL), 204)
         self.assertEqual([m[0] for m in self.got()], ["fn", "step"])
+
+    def test_the_same_batch_twice(self):
+        """When a page is left, what was on its way is sent again. It must not count twice, whichever arrives."""
+        for page, batch, new in (("abc", 1, 2), ("abc", 1, 0), ("abc", 2, 2), ("abc", 1, 0), ("def", 1, 2)):
+            body = json.dumps([page, [self.FN, self.CALL], batch]).encode()
+            self.assertEqual(self.pages.take(self.path, "localhost", str(len(body)), lambda n, b=body: b[:n]), 204)
+            self.assertEqual(len(self.got()), new)
+        for wrong in ([1, 2], ["1"], [None], [True], [[1]]):
+            body = json.dumps(["abc", [self.FN], *wrong]).encode()
+            self.assertEqual(self.pages.take(self.path, "localhost", str(len(body)), lambda n, b=body: b[:n]), 400)
 
     def test_nonsense_is_dropped(self):
         bad = [

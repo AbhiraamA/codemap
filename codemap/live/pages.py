@@ -51,8 +51,12 @@ class Pages:
             self.refused += 1
             return 413 if good and size.isdigit() else 403
         try:
-            page, events = json.loads(read(int(size)).decode("utf-8"))
-            if not re.match(r"[a-z0-9]{1,16}\Z", page) or not isinstance(events, list):
+            page, events, *batch = json.loads(read(int(size)).decode("utf-8"))
+            if (
+                not re.match(r"[a-z0-9]{1,16}\Z", page)
+                or not isinstance(events, list)
+                or [type(n) for n in batch] not in ([], [int])
+            ):
                 raise Wrong
         except (ValueError, TypeError, RecursionError):
             self.refused += 1
@@ -60,7 +64,12 @@ class Pages:
         with self.lock:
             if page not in self.pages and len(self.pages) >= PAGES or len(self.new) > WAITING:
                 return 429
-            seen = self.pages.setdefault(page, dict(fns=set(), name="page", browser=browser(agent)))
+            seen = self.pages.setdefault(page, dict(fns=set(), name="page", browser=browser(agent), batches=set()))
+            if batch:  # a page that's being left sends its last ones twice, as either can get lost
+                if batch[0] in seen["batches"]:
+                    return 204
+                if len(seen["batches"]) < WAITING:
+                    seen["batches"].add(batch[0])
             for m in events[:50_000]:
                 try:
                     self.new.append((page, seen["name"], seen["browser"], self.check(seen, m)))

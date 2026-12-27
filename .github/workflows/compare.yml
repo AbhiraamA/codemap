@@ -8,18 +8,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-latest, browser: chrome, what: hot react 12}
-          - {os: ubuntu-latest, browser: chrome, what: hot vue 12}
-          - {os: ubuntu-latest, browser: chrome, what: hot svelte 12}
-          - {os: ubuntu-latest, browser: firefox, what: hot react 12}
-          - {os: ubuntu-latest, browser: firefox, what: hot vue 12}
-          - {os: ubuntu-latest, browser: firefox, what: hot svelte 12}
-          - {os: ubuntu-latest, browser: chrome, what: next turbopack 8}
-          - {os: macos-latest, browser: chrome, what: next turbopack 8}
-          - {os: macos-latest, browser: chrome, what: next webpack 8}
-          - {os: macos-latest, browser: safari, what: next turbopack 8}
-          - {os: macos-latest, browser: safari, what: next webpack 8}
-          - {os: macos-latest, browser: safari, what: form 12}
+          - {os: ubuntu-latest, browser: chrome, what: hot react 8}
+          - {os: ubuntu-latest, browser: chrome, what: hot vue 8}
+          - {os: ubuntu-latest, browser: chrome, what: hot svelte 8}
+          - {os: ubuntu-latest, browser: firefox, what: hot react 8}
+          - {os: ubuntu-latest, browser: firefox, what: hot vue 8}
+          - {os: ubuntu-latest, browser: firefox, what: hot svelte 8}
+          - {os: ubuntu-latest, browser: chrome, what: next turbopack 10}
+          - {os: macos-latest, browser: chrome, what: next turbopack 10}
+          - {os: macos-latest, browser: safari, what: next turbopack 10}
+          - {os: macos-latest, browser: safari, what: next webpack 10}
+          - {os: macos-latest, browser: safari, what: form 30}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:

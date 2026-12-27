@@ -63,7 +63,7 @@
   }
 
   // ── sending: small batches, to this computer only ──
-  let queue = [], timer = 0, busy = false, route = where.relay ? 1 : 0, misses = 0, greeted = false, base = 0, checked = -1e9;
+  let queue = [], timer = 0, busy = false, route = where.relay ? 1 : 0, misses = 0, greeted = false, flying = null, batch = 0, base = 0, checked = -1e9;
   const routes = [where.direct, where.same];
   function now() {                                     // finer than Date.now(), but following the same clock
     const p = performance.now();
@@ -74,20 +74,22 @@
     if (!greeted) { greeted = true; queue.unshift(['hello', location.pathname.slice(0, 80)]); }
     const some = queue.slice(0, 2000);
     queue = queue.slice(2000);
-    return stringify([page, some]);
+    return stringify([page, some, ++batch]);
   }
   function flush() {
     timer = 0;
     if (!queue.length || busy || misses > 5) return;
     const body = pack();
-    busy = true;
+    busy = true; flying = body;
     // No headers of our own and plain text, so the browser never has to ask the receiver for permission first.
     apply(realFetch, window, [routes[route], { method: 'POST', mode: route ? 'same-origin' : 'no-cors', credentials: 'omit', cache: 'no-store', body }]).then((r) => {
-      busy = false;
+      busy = false; flying = null;
       if (route && !r.ok) misses++; else misses = 0;
       if (queue.length) soon();
     }, () => {
-      busy = false; misses++;
+      busy = false;
+      if (flying !== body) { if (queue.length) soon(); return; }    // called off because the page is going. It was sent again
+      flying = null; misses++;
       const again = parse(body)[1];
       if (route === 0 && routes[1]) { route = 1; queue = again.concat(queue); }
       if (queue.length) soon();
@@ -98,8 +100,18 @@
   addEventListener('pagehide', () => {
     tick();
     say('bye');
-    while (queue.length && misses < 6) if (!beacon || !beacon(routes[route], pack())) break;
+    leave();
   });
+  /* The page may be gone in a moment. Safari then calls off what's still on its way, so that goes once more, in a way that
+     outlives the page. If both arrive, codemap sees by the number that it has this one already. */
+  function leave() {
+    if (!beacon || misses > 5) return;
+    if (flying && beacon(routes[route], flying)) flying = null;
+    while (queue.length) {
+      const body = pack();
+      if (!beacon(routes[route], body)) { queue = parse(body)[1].concat(queue); break; }
+    }
+  }
 
   // ── functions ──
   const fns = [], events = new WeakMap();
@@ -206,13 +218,15 @@
       const tag = el.localName, me = root(type + ' ' + called(el, tag), !!hit);
       events.set(e, me);
       later(() => {
+        let goes = false;
         try {
           if (!e.defaultPrevented && !e.cancelBubble) {     // the browser itself goes somewhere next
-            if (type === 'submit') out(String(read(el, 'method') || 'GET'), read(el, 'action') || location.href, me);
-            else if (tag === 'a' && read(el, 'href') && !/^(#|javascript:|mailto:|tel:)/.test(read(el, 'href')) && !read(el, 'target')) out('GET', read(el, 'href'), me);
+            if (type === 'submit') { out(String(read(el, 'method') || 'GET'), read(el, 'action') || location.href, me); goes = true; }
+            else if (tag === 'a' && read(el, 'href') && !/^(#|javascript:|mailto:|tel:)/.test(read(el, 'href')) && !read(el, 'target')) { out('GET', read(el, 'href'), me); goes = true; }
           }
         } catch {}
         me.finish();
+        if (goes) leave();
       }, 0);
     } catch {}
   }, { capture: true, passive: true });
