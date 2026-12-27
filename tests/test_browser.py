@@ -327,6 +327,7 @@ PLAIN_TS = {
         })
         $('keep').addEventListener('click', keepThings)
         $('f').addEventListener('submit', (e) => { e.preventDefault(); search('tea') })
+        document.body.className = 'started'
         """,
 }
 
@@ -343,13 +344,16 @@ TYPING = {
         function check(entry: string) { $('n').textContent = 'checked ' + entry.length }
         $('who').addEventListener('input', () => typed($('who').value))
         $('pw').addEventListener('keydown', (e) => { if (e.key === 'Enter') check($('pw').value) })
+        document.body.className = 'started'
         """,
 }
 
 
 @in_browser
 class PlainScripts(BrowserTest):
-    """A Vite project with no settings file and no framework: older ways to ask, forms, and what a page keeps."""
+    """A Vite project with no settings file and no framework: older ways to ask, forms, and what a page keeps.
+
+    The buttons are there before main.ts has run, and do nothing until then. So its last line says that it has started."""
 
     FILES = PLAIN_TS
 
@@ -365,7 +369,7 @@ class PlainScripts(BrowserTest):
 
         url = "http://localhost:%d%s" % (port, wait_at)
         return self.watching(
-            ["node", "api.cjs", "+", *VITE, "--port", str(port), "--strictPort", *args], url, then, "#old",
+            ["node", "api.cjs", "+", *VITE, "--port", str(port), "--strictPort", *args], url, then, "body.started",
             API_PORT=str(api), **env,
         )  # fmt: skip
 
@@ -465,6 +469,7 @@ class PlainScripts(BrowserTest):
         self.write("main.ts", """
             function lastWord(text: string) { document.getElementById('n')!.textContent = text }
             document.getElementById('out')!.addEventListener('click', () => lastWord('bye'))
+            document.body.className = 'started'
             """)  # fmt: skip
         out = self.shop(lambda b: b.click("#out") or time.sleep(0.5))
         self.check(out, 'click "Out"', 'lastWord()  text="bye"', "GET /elsewhere")

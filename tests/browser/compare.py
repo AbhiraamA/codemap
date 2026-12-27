@@ -291,54 +291,64 @@ def form(rounds):
     print("RESULT form: click seen %d, form seen %d, of %d" % (*seen, rounds))
 
 
-# Runs before anything else in the page and writes down what happens there. Asking from outside would delay the typing.
+# Runs before anything else in the page and notes what happens there. It only saves when the page is left, to disturb nothing.
 WATCHER = """<script>
-    const at = () => Math.round(performance.now()), all = JSON.parse(sessionStorage.typing || '[]');
-    const page = { loaded: 0, keys: [], inputs: [] }; all.push(page);
-    const keep = () => { page.ran = window.ran || 0; sessionStorage.typing = JSON.stringify(all); };
-    addEventListener('load', () => { page.loaded = at(); keep(); });
+    window.all = JSON.parse(sessionStorage.typing || '[]');
+    const page = { ran: 0, keys: [], inputs: [] }; all.push(page);
+    addEventListener('pagehide', () => { sessionStorage.typing = JSON.stringify(all); });
     for (const [kind, list] of [['keydown', page.keys], ['input', page.inputs]])
-      addEventListener(kind, (e) => { list.push([at(), !!window.ran, kind === 'input' ? e.target.value : e.key]); keep(); }, true);
-    keep();
+      addEventListener(kind, (e) => { list.push([performance.now(), !!page.ran, e.target.id, kind === 'input' ? e.target.value : e.key]); }, true);
 </script>"""
 
 
 def typing(rounds):
-    """Exactly what test_typing does first, with a new server and browser each time."""
-    total = {}
-    for i, codemap in turns(rounds):
+    """What test_typing does, with a new server and browser each time. The letters are sent all at once, or one after another."""
+    total, word, secret = {}, "Ana", "open-sesame"
+    for i, codemap in turns(rounds * 2):
+        together = i // 2 % 2 == 0
         test = t.PlainScripts("test_typing")
         test.setUp()
         fresh()
         try:
             test.write("index.html", t.TYPING["index.html"].replace("<title>In</title>", "<title>In</title>" + WATCHER))
-            test.write("main.ts", t.TYPING["main.ts"] + "\n;(window as any).ran = Math.round(performance.now())\n")
+            test.write("main.ts", t.TYPING["main.ts"] + "\n;(window as any).all.at(-1).ran = performance.now()\n")
             with Run(test, codemap, [*t.VITE, "--port"]) as run:
                 b = run.browser
                 b.go(run.url)
-                assert b.until("!!document.querySelector('#old')")
-                b.type("#who", "Ana")
-                counted = b.reads("#n", "3", seconds=6)
-                pages, box = b.run("return [JSON.parse(sessionStorage.typing), document.querySelector('#who').value]")
-                now, count = b.run("return window.ran || 0"), b.text("#n")
-            keys, inputs = ([e for p in pages for e in p[k]] for k in ("keys", "inputs"))
-            early = not all(ran for _, ran, _ in keys + inputs) or not keys + inputs and not now
-            n = total.setdefault(codemap, dict(tries=0, failed=0, early=0, lost_early=0, lost_later=0, box=0, reloads=0, events={}))  # fmt: skip
+                assert b.until("!!document.querySelector('body.started')")
+                for box, text in (("#who", word), ("#pw", secret + "\ue007")):
+                    for part in [text] if together else text:
+                        b.type(box, part)
+                    b.until("all.at(-1).keys.filter(k => k[2] === arguments[0]).length >= arguments[1]", box[1:], len(text), seconds=3)  # fmt: skip
+                time.sleep(0.3)
+                pages = b.run("return all")
+                boxes = b.run("return ['who', 'pw'].map(id => document.getElementById(id).value)")
+                count = b.text("#n")
+            n = total.setdefault((together, codemap), dict(tries=0, failed=0, before_main=0, letters=0, keydowns=0, inputs=0, in_box=0, lost=0, page_wrong=0, reloads=0))  # fmt: skip
+            keys = [k for p in pages for k in p["keys"] if len(k[3]) == 1]
+            inputs, text = [e for p in pages for e in p["inputs"]], word + secret
+            lost = len(text) - sum(map(len, boxes))
             n["tries"] += 1
-            n["failed"] += not counted
-            n["early"] += early
-            n["lost_early" if early else "lost_later"] += not counted
-            n["box"] += box != "Ana"
+            n["failed"] += boxes != [word, secret]
+            n["before_main"] += not all(k[1] for k in keys)
+            n["letters"] += len(text)
+            n["keydowns"] += len(keys)
+            n["inputs"] += len(inputs)
+            n["in_box"] += sum(map(len, boxes))
+            n["lost"] += lost
+            n["page_wrong"] += count != "checked %d" % len(
+                boxes[1]
+            )  # the page itself counted other than what's in the box
             n["reloads"] += len(pages) > 1
-            n["events"][len(inputs)] = n["events"].get(len(inputs), 0) + 1
-            gap = min([e[0] for e in keys + inputs] or [0]) - now
-            print("  round %d %-7s counted %s, box %r, count %r, input events %d, main.ts ran at %s ms, typing began %d ms later, pages %d" % (i, "codemap" if codemap else "plain", counted, box, count, len(inputs), now, gap, len(pages)), flush=True)  # fmt: skip
-            if not counted or early:
-                print("    " + repr(pages), flush=True)
+            if lost or len(pages) > 1 or count != "checked 11":
+                print("  round %d %s %s: boxes %r, count %r, keydowns %d, inputs %d, pages %d" % (i, "together" if together else "one by one", "codemap" if codemap else "plain", boxes, count, len(keys), len(inputs), len(pages)), flush=True)  # fmt: skip
         finally:
             test.doCleanups()
-    for codemap, n in sorted(total.items()):
-        print("RESULT typing %-7s %s" % ("codemap" if codemap else "plain", n))
+    for (together, codemap), n in sorted(total.items()):
+        print(
+            "RESULT typing %-10s %-7s %s"
+            % ("together" if together else "one by one", "codemap" if codemap else "plain", n)
+        )
 
 
 if __name__ == "__main__":

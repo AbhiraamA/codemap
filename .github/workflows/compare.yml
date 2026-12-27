@@ -7,11 +7,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        busy: [0, 3]           # how many programs keep the machine busy meanwhile
-        part: [1, 2, 3, 4]
-        exclude:
-          - {busy: 3, part: 3}
-          - {busy: 3, part: 4}
+        part: [1, 2, 3, 4, 5]
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -23,8 +19,6 @@ jobs:
         with:
           node-version: 22
       - run: npm ci --prefix tests/browser
-      - run: |
-          for i in $(seq ${{ matrix.busy }}); do python -c "while True: pass" & done
-          python -u -m tests.browser.compare typing 35
+      - run: python -u -m tests.browser.compare typing 24
         env:
           CODEMAP_BROWSER: safari
