@@ -114,6 +114,47 @@ def hot(which, rounds):
         print("RESULT hot %-7s %-7s TOTAL %d of %d missed" % (which, "codemap" if codemap else "plain", sum(n[1] for n in rows), sum(n[0] for n in rows)))  # fmt: skip
 
 
+def blank(which, rounds):
+    """Quick edits again, but what counts is whether Vite is left serving an empty file, read as it was being written."""
+    files, app = {"react": (t.REACT, "App.tsx"), "vue": (t.VUE, "App.vue"), "svelte": (t.SVELTE, "App.svelte")}[which]
+    total = {}
+    for i, codemap in turns(rounds):
+        test = t.HotReload("test_react")
+        test.setUp()
+        try:
+            for name, text in files.items():
+                test.write(name, text)
+            path = os.path.join(test.dir, "src", app)
+            with open(path, encoding="utf-8") as fh:
+                original = fh.read()
+            with Run(test, codemap, [*t.VITE, "--port"], API_PORT="9") as run:
+                b = run.browser
+                b.go(run.url)
+                assert b.until("!!document.querySelector('#title')")
+                n = total.setdefault(codemap, [0, 0, 0])
+                for burst in range(60):
+                    for k in range(8):
+                        with open(path, "w", encoding="utf-8") as fh:
+                            fh.write(original.replace("Orders v1", "Orders v%d" % (burst * 10 + k)))
+                        time.sleep((burst % 2) * 0.02)
+                    time.sleep(0.3)
+                    served, page = run.get("src/" + app), b.text("#title")
+                    n[0] += 1
+                    n[1] += "Orders v" not in served
+                    n[2] += page is None
+                    if page is None or "Orders v" not in served:
+                        print("  round %d %s burst %d: page %r, served %d characters: %r" % (i, "codemap" if codemap else "plain", burst, page, len(served), served[-300:]), flush=True)  # fmt: skip
+                        time.sleep(0.1)
+                        with open(path, "w", encoding="utf-8") as fh:
+                            fh.write(original)
+                        print("    after one more save the page has %s" % b.until("!!document.querySelector('#title')", seconds=5))  # fmt: skip
+                        time.sleep(0.1)
+        finally:
+            test.doCleanups()
+    for codemap, n in sorted(total.items()):
+        print("RESULT blank %-7s %-7s %d series: served empty %d, page blank %d" % (which, "codemap" if codemap else "plain", *n))  # fmt: skip
+
+
 READY = "(() => { const e = document.querySelector('#add'); return !!e && Object.keys(e).some(k => k.startsWith('__reactProps')); })()"
 
 
@@ -182,4 +223,4 @@ if __name__ == "__main__":
     signal.signal(signal.SIGINT, signal.default_int_handler)
     what, *rest = sys.argv[1:]
     print(t.WANTED, sys.platform)
-    {"hot": hot, "next": nextjs, "form": form}[what](*rest[:-1], int(rest[-1]))
+    {"hot": hot, "blank": blank, "next": nextjs, "form": form}[what](*rest[:-1], int(rest[-1]))
