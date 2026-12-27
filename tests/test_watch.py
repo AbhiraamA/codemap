@@ -78,7 +78,7 @@ class Node(ProjectTest):
         "tidy.js": "exports.tidy = (s) => s.trim();\n",
     }
 
-    @needs("node")
+    @needs("node", windows=True)
     def test_watch(self):
         self.check(self.codemap("watch", "--print", "node", "web.js"), "hi Ana", "greet()", "tidy()")
 

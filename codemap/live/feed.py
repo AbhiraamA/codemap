@@ -54,6 +54,7 @@ class LiveFeed:
     # ── OpenTelemetry, for every language without its own recorder ──
     def listen(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from socketserver import TCPServer
 
         feed = self
 
@@ -81,9 +82,15 @@ class LiveFeed:
             def log_message(self, *a):
                 pass
 
+        class Server(ThreadingHTTPServer):
+            def server_bind(self):
+                """Python's own version also looks up this computer's name, which can take half a minute on a Mac."""
+                TCPServer.server_bind(self)
+                self.server_name, self.server_port = self.server_address[:2]
+
         for port in (4318, 0):
             try:
-                self.server = ThreadingHTTPServer(("127.0.0.1", port), In)
+                self.server = Server(("127.0.0.1", port), In)
                 break
             except OSError:
                 continue

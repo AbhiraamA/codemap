@@ -11,9 +11,11 @@ import unittest
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def needs(*tools):
+def needs(*tools, windows=False):
     missing = [t for t in tools if not shutil.which(t)]
-    return unittest.skipIf(missing or os.name == "nt", "needs " + ", ".join(missing or ["Linux or macOS"]))
+    return unittest.skipIf(
+        missing or os.name == "nt" and not windows, "needs " + ", ".join(missing or ["Linux or macOS"])
+    )
 
 
 class ProjectTest(unittest.TestCase):

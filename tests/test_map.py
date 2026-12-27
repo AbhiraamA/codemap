@@ -3,7 +3,9 @@
 import os
 import subprocess
 import unittest
+from unittest import mock
 
+from codemap.live.feed import LiveFeed
 from codemap.live.sql import read_sql
 from codemap.project import Project
 from codemap.starting import in_words, start_commands
@@ -83,6 +85,15 @@ class Pieces(unittest.TestCase):
             ("delete from carts where id=3", ("deletes", "carts", "where id = 3")),
         ):
             self.assertEqual(read_sql(sql)[0], want)
+
+    def test_starts_without_looking_anything_up(self):
+        """Python's HTTP server asks for this computer's name, and on some Macs the answer takes 35 seconds."""
+        feed = LiveFeed("")
+        with mock.patch("socket.getfqdn", side_effect=AssertionError("looked up a name")):
+            feed.listen()
+        self.addCleanup(feed.server.server_close)
+        self.addCleanup(feed.server.shutdown)
+        self.assertGreater(feed.otel_port, 0)
 
     @unittest.skipIf(os.name == "nt", "shell script")
     def test_window_script(self):
