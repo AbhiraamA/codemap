@@ -20,6 +20,7 @@ TOKENS = {
     "c": BLOCK + r'|\bR"([^()\\\s]*)\(.*?\)\1"|' + DQ + "|" + CHAR,
     "cs": BLOCK + r'|""".*?(?:"""|\Z)|\$?@\$?"(?:""|[^"])*"?|' + DQ + "|" + CHAR,
     "php": BLOCK + r'|\#(?!\[)[^\n]*|"(?:\\.|[^"\\])*"?|' + r"'(?:\\.|[^'\\])*'?",
+    "r": r"""\b[rR](["'])(-*)(?:\(.*?\)|\[.*?\]|\{.*?\})\2\1|\#[^\n]*|`[^`\n]*`|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?""",
     "rb": r"^=begin.*?^=end|\#(?!\{)[^\n]*|" + DQ + "|" + SQ,
 }
 
@@ -93,9 +94,12 @@ def strip(src, lang):
             else:
                 a.append("/")
                 b.append("/")
-        elif t[:2] in ("/*", "//") or (t[0] == "#" and lang in ("php", "rb")) or t.startswith("=begin"):
+        elif t[:2] in ("/*", "//") or (t[0] == "#" and lang in ("php", "rb", "r")) or t.startswith("=begin"):
             a.append(blank(t))
             b.append(blank(t))
+        elif t[0] == "`" and lang == "r":  # an ordinary name, in quotes
+            a.append(t)
+            b.append(t)
         else:
             a.append(t)
             b.append(t[0] + blank(t[1:-1]) + t[-1] if len(t) > 1 else t)

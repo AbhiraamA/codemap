@@ -52,19 +52,23 @@ class Launcher:
         for k, (v, sep, first) in joins.items():
             old = env.get(k)
             env[k] = v if not old else v + sep + old if first else old + sep + v
+        # R reads the file named here before anyone's profile, then reads those itself as it always does.
+        r = {"R_TESTS": at("r_recorder.R"), "CODEMAP_R_TESTS": os.environ.get("R_TESTS", "")}
+        env.update(r)
         otel = {
             "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:%d" % self.feed.otel_port,
             "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
             "OTEL_TRACES_EXPORTER": "otlp",
             "OTEL_METRICS_EXPORTER": "none",
             "OTEL_LOGS_EXPORTER": "none",
+            "OTEL_R_TRACES_EXPORTER": "none",  # R has a recorder, and prints an error if its OpenTelemetry isn't there
             "OTEL_BSP_SCHEDULE_DELAY": "300",
         }
         if "OTEL_EXPORTER_OTLP_ENDPOINT" in os.environ:
             otel = {}
         env.update(otel)
         with open(os.path.join(self.folder, "attach.sh"), "w") as fh:
-            for k in list(own) + list(joins) + list(otel):
+            for k in list(own) + list(joins) + list(r) + list(otel):
                 fh.write("export %s=%s\n" % (k, shlex.quote(env[k])))
         return env
 
@@ -170,9 +174,9 @@ class Launcher:
             ] + argv[1:]
         if ext in (".js", ".mjs", ".cjs", ".ts", ".mts"):
             return argv[0], ["node"] + argv
-        if ext in (".rb", ".php"):
-            return argv[0], [{".rb": "ruby", ".php": "php"}[ext]] + argv
-        if argv[0] in ("node", "ruby", "npm", "npx", "go", "java", "php") and len(argv) > 1:
+        if ext in (".rb", ".php", ".r"):
+            return argv[0], [{".rb": "ruby", ".php": "php", ".r": "Rscript"}[ext]] + argv
+        if argv[0] in ("node", "ruby", "npm", "npx", "go", "java", "php", "Rscript") and len(argv) > 1:
             return " ".join(argv[:3]), argv
         return argv[0], argv
 

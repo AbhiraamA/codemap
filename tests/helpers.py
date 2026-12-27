@@ -1,12 +1,16 @@
 """What the tests share: a throwaway project folder, and a way to run codemap in it."""
 
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
+import types
 import unittest
+
+from codemap.live.launch import Launcher
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -59,3 +63,22 @@ class ProjectTest(unittest.TestCase):
             self.assertIn(w, out, out)
         for w in without:
             self.assertNotIn(w, out, out)
+
+    def alone_and_watched(self, *command):
+        """The same command without and with recording: two of (what it printed, errors, exit code), and the notes."""
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        feed = types.SimpleNamespace(otel_port=9)
+        launcher = Launcher(types.SimpleNamespace(rest=list(command), menu=False), self.dir, folder, feed)
+        ran = []
+        for env in (dict(os.environ), launcher.env):
+            r = subprocess.run(
+                command, cwd=self.dir, capture_output=True, timeout=300, env=env, stdin=subprocess.DEVNULL
+            )
+            ran.append((r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace"), r.returncode))
+        notes = []
+        for name in sorted(os.listdir(folder)):
+            if name.endswith(".log"):
+                with open(os.path.join(folder, name), "rb") as fh:
+                    notes += [json.loads(line) for line in fh.read().split(b"\n")[:-1]]
+        return ran[0], ran[1], notes

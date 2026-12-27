@@ -57,6 +57,8 @@ def start_commands(p):
             has(d, "src/main.rs") or has(d, "src/bin") or "[[bin]]" in p.read(join(d, "Cargo.toml"))
         ):
             add(d, ["cargo", "run"], "Rust program", 1)
+        if any(has(d, n) and "shiny" in p.read(join(d, n)) for n in ("app.R", "server.R")) or has(d, "ui.R"):
+            add(d, ["Rscript", "-e", "shiny::runApp()"], "Shiny app", 0)
         if has(d, "config.ru"):
             add(
                 d,
@@ -138,12 +140,12 @@ def start_commands(p):
     if not any(r[0] < 1 for r in found) or not found:
         for t in p.triggers:
             f = p.files[t[2]]
-            if t[0] == "Main programs" and not f.test and f.lang in ("py", "js", "rb", "php"):
+            if t[0] == "Main programs" and not f.test and f.lang in ("py", "js", "rb", "php", "r"):
                 add("", [f.rel], "script", 2)
         for rel in sorted(p.entry_hint):
             if p.files[rel].lang == "js" and not p.files[rel].test:
                 add("", ["node", rel], "main file", 3)
-        for n in ("main.py", "app.py", "server.py", "server.js", "index.js", "app.js", "main.rb", "app.rb"):
+        for n in ("main.py", "app.py", "server.py", "server.js", "index.js", "app.js", "main.rb", "app.rb", "main.R"):
             if n in p.files:
                 if not any(r[3][-1] == n for r in found):
                     add("", [n], "looks like the main file", 3)

@@ -15,6 +15,7 @@ from .paths import join, norm
 from .readers.across import link_languages
 from .readers.braces import BraceReader
 from .readers.python import PythonReader
+from .readers.r import RReader
 from .settings import JS_EXTS, LANGS, MAX_BYTES, SKIP_DIRS
 from .ui import clean
 
@@ -34,6 +35,7 @@ class Project:
             print("Reading %s files. This can take a minute." % format(len(self.files), ","), file=sys.stderr)
         PythonReader(self).run()
         BraceReader(self).run()
+        RReader(self).run()
         link_languages(self)
         self.link()
 
