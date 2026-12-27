@@ -327,13 +327,33 @@ PLAIN_TS = {
         })
         $('keep').addEventListener('click', keepThings)
         $('f').addEventListener('submit', (e) => { e.preventDefault(); search('tea') })
+        document.body.className = 'started'
+        """,
+}
+
+
+TYPING = {
+    "index.html": """
+        <!doctype html><title>In</title>
+        <button id="old">x</button><input id="who"><input id="pw" type="password"><p id="n"></p>
+        <script type="module" src="/main.ts"></script>
+        """,
+    "main.ts": """
+        const $ = (id: string) => document.getElementById(id) as HTMLInputElement
+        function typed(text: string) { $('n').textContent = String(text.length) }
+        function check(entry: string) { $('n').textContent = 'checked ' + entry.length }
+        $('who').addEventListener('input', () => typed($('who').value))
+        $('pw').addEventListener('keydown', (e) => { if (e.key === 'Enter') check($('pw').value) })
+        document.body.className = 'started'
         """,
 }
 
 
 @in_browser
 class PlainScripts(BrowserTest):
-    """A Vite project with no settings file and no framework: older ways to ask, forms, and what a page keeps."""
+    """A Vite project with no settings file and no framework: older ways to ask, forms, and what a page keeps.
+
+    The buttons are there before main.ts has run, and do nothing until then. So its last line says that it has started."""
 
     FILES = PLAIN_TS
 
@@ -349,7 +369,7 @@ class PlainScripts(BrowserTest):
 
         url = "http://localhost:%d%s" % (port, wait_at)
         return self.watching(
-            ["node", "api.cjs", "+", *VITE, "--port", str(port), "--strictPort", *args], url, then, "#old",
+            ["node", "api.cjs", "+", *VITE, "--port", str(port), "--strictPort", *args], url, then, "body.started",
             API_PORT=str(api), **env,
         )  # fmt: skip
 
@@ -386,23 +406,16 @@ class PlainScripts(BrowserTest):
 
     def test_typing(self):
         """Pressing a key starts something, like a click does. What's typed into a password box is never shown."""
-        self.write("index.html", """
-            <!doctype html><title>In</title>
-            <button id="old">x</button><input id="who"><input id="pw" type="password"><p id="n"></p>
-            <script type="module" src="/main.ts"></script>
-            """)  # fmt: skip
-        self.write("main.ts", """
-            const $ = (id: string) => document.getElementById(id) as HTMLInputElement
-            function typed(text: string) { $('n').textContent = String(text.length) }
-            function check(entry: string) { $('n').textContent = 'checked ' + entry.length }
-            $('who').addEventListener('input', () => typed($('who').value))
-            $('pw').addEventListener('keydown', (e) => { if (e.key === 'Enter') check($('pw').value) })
-            """)  # fmt: skip
+        for name, text in TYPING.items():
+            self.write(name, text)
 
         def act(b):
-            b.type("#who", "Ana")
+            # One key at a time, as people type. Sent all at once, Safari often drops one, without codemap as well.
+            for key in "Ana":
+                b.type("#who", key)
             self.assertTrue(b.reads("#n", "3"))
-            b.type("#pw", "open-sesame\ue007")
+            for key in "open-sesame\ue007":
+                b.type("#pw", key)
             self.assertTrue(b.reads("#n", "checked 11"))
 
         out = self.shop(act)
@@ -459,6 +472,7 @@ class PlainScripts(BrowserTest):
         self.write("main.ts", """
             function lastWord(text: string) { document.getElementById('n')!.textContent = text }
             document.getElementById('out')!.addEventListener('click', () => lastWord('bye'))
+            document.body.className = 'started'
             """)  # fmt: skip
         out = self.shop(lambda b: b.click("#out") or time.sleep(0.5))
         self.check(out, 'click "Out"', 'lastWord()  text="bye"', "GET /elsewhere")

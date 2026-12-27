@@ -3,6 +3,7 @@
 python -m tests.browser.compare hot react 10       quick edits: how many never reach the page?
 python -m tests.browser.compare next turbopack 6   clicks in Next.js: how many do nothing?
 python -m tests.browser.compare form 15            a form that leaves the page: how often is it seen?
+python -m tests.browser.compare typing 20          typing one key at a time: does the first letter get lost?
 """
 
 import os
@@ -11,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -26,10 +28,10 @@ WAIT = 5  # those that come take a tenth of a second
 class Run:
     """One server, started with or without codemap, and one browser."""
 
-    def __init__(self, test, codemap, command, **env):
+    def __init__(self, test, codemap, command, home=t.HOME, **env):
         self.port, self.said = free_port(), os.path.join(test.cache, "said-%d.txt" % time.time_ns())
         before = [sys.executable, "-m", "codemap", "--width", "140", "--all", "watch", "--print"] if codemap else []
-        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONPATH=t.HOME, XDG_CACHE_HOME=test.cache, **env)
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONPATH=home, XDG_CACHE_HOME=test.cache, **env)
         with open(self.said, "wb") as out:
             self.proc = subprocess.Popen(
                 [*before, *command, str(self.port)], cwd=test.dir, env=env, stdout=out, stderr=subprocess.STDOUT
@@ -290,8 +292,95 @@ def form(rounds):
     print("RESULT form: click seen %d, form seen %d, of %d" % (*seen, rounds))
 
 
+# Runs before anything else in the page and notes what happens there. It only saves when the page is left, to disturb nothing.
+WATCHER = """<script>
+    window.all = JSON.parse(sessionStorage.typing || '[]');
+    const page = { ran: 0, load: 0, keys: [], inputs: [] }; all.push(page);
+    addEventListener('load', () => { page.load = performance.now(); });
+    addEventListener('pagehide', () => { sessionStorage.typing = JSON.stringify(all); });
+    for (const [kind, list] of [['keydown', page.keys], ['input', page.inputs]])
+      addEventListener(kind, (e) => { list.push([performance.now(), !!page.ran, e.target.id, kind === 'input' ? e.target.value : e.key]); }, true);
+</script>"""
+ARMS = {  # with codemap? wait a second after loading? hold back what's sent until then?
+    "A plain, at once": (False, False, False),
+    "B codemap, at once": (True, False, False),
+    "C plain, after 1 s": (False, True, False),
+    "D codemap, after 1 s": (True, True, False),
+    "E codemap silent for 1 s, at once": (True, False, True),
+}
+
+
+def silent():
+    """A copy of codemap whose page script sends nothing until a second after the page has loaded."""
+    home = tempfile.mkdtemp()
+    shutil.copytree(os.path.join(t.HOME, "codemap"), os.path.join(home, "codemap"))
+    path = os.path.join(home, "codemap", "recorders", "browser_page.js")
+    with open(path, encoding="utf-8") as fh:
+        code = fh.read()
+    old = "function soon() { if (!timer) timer = later(flush, 40); }"
+    assert code.count(old) == 1
+    new = """let held = true; addEventListener('load', () => later(() => { held = false; soon(); }, 1000));
+  function soon() { if (!timer && !held) timer = later(flush, 40); }"""
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(code.replace(old, new))
+    return home
+
+
+def typing(rounds, only=""):
+    """What test_typing does, one key at a time, with a new server and browser each time."""
+    total, word, secret, home = {}, "Ana", "open-sesame", silent()
+    arms = [a for a in ARMS if not only or a[0] in only]
+    for i in range(rounds):
+        for arm in arms[i % len(arms) :] + arms[: i % len(arms)]:
+            codemap, wait, hold = ARMS[arm]
+            test = t.PlainScripts("test_typing")
+            test.setUp()
+            fresh()
+            try:
+                test.write(
+                    "index.html", t.TYPING["index.html"].replace("<title>In</title>", "<title>In</title>" + WATCHER)
+                )
+                test.write("main.ts", t.TYPING["main.ts"] + "\n;(window as any).all.at(-1).ran = performance.now()\n")
+                with Run(test, codemap, [*t.VITE, "--port"], home if hold else t.HOME) as run:
+                    b = run.browser
+                    b.go(run.url)
+                    assert b.until("!!document.querySelector('body.started')")
+                    if wait:
+                        assert b.until("all.at(-1).load > 0")
+                        time.sleep(1)
+                    for box, keys in (("#who", word), ("#pw", secret + "\ue007")):
+                        for key in keys:
+                            b.type(box, key)
+                    time.sleep(1.5 if hold else 0.3)
+                    pages = b.run("return all")
+                    boxes = b.run("return ['who', 'pw'].map(id => document.getElementById(id).value)")
+                out = run.output()
+            finally:
+                test.doCleanups()
+            keys = [k for p in pages for k in p["keys"] if len(k[3]) == 1]
+            n = total.setdefault(
+                arm, dict(tries=0, lost=0, first=0, keydowns=0, inputs=0, reloads=0, unseen=0, gaps=[])
+            )
+            n["tries"] += 1
+            n["lost"] += boxes != [word, secret]
+            n["first"] += boxes[0] == word[1:]
+            n["keydowns"] += len(keys)
+            n["inputs"] += sum(len(p["inputs"]) for p in pages)
+            n["reloads"] += len(pages) > 1
+            n["unseen"] += codemap and not re.search(r"input[^\n]* ──▶ typed\(\)", out)  # did codemap still see it?
+            gap = round(keys[0][0] - pages[-1]["load"])
+            n["gaps"].append(gap)
+            print("  %d %s: first key %d ms after load, main.ts %s, boxes %r, keydowns %d, inputs %d, pages %d" % (i, arm, gap, "ran" if all(k[1] for k in keys) else "NOT YET RUN", boxes, len(keys), sum(len(p["inputs"]) for p in pages), len(pages)), flush=True)  # fmt: skip
+    shutil.rmtree(home, True)
+    for arm, n in sorted(total.items()):
+        n["gaps"].sort()
+        print("RESULT typing %-34s %s" % (arm, n))
+
+
 if __name__ == "__main__":
     signal.signal(signal.SIGINT, signal.default_int_handler)
     what, *rest = sys.argv[1:]
     print(t.WANTED, sys.platform)
-    {"hot": hot, "fair": fair, "blank": blank, "next": nextjs, "form": form}[what](*rest[:-1], int(rest[-1]))
+    {"hot": hot, "fair": fair, "blank": blank, "next": nextjs, "form": form, "typing": typing}[what](
+        *rest[:-1], int(rest[-1])
+    )
