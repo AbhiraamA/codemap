@@ -182,6 +182,14 @@ SVELTE = dict(
 )
 
 
+def save_whole(path, text):
+    """Saves without emptying the file first. If Vite looks just when it's empty, it sends the page a module with nothing in
+    it, the page loads again, and edits made meanwhile are lost, without codemap as well (compare.py counts them)."""
+    with open(path, "r+", encoding="utf-8") as fh:
+        fh.write(text)
+        fh.truncate()
+
+
 class BrowserTest(ProjectTest):
     def setUp(self):
         super().setUp()
@@ -490,10 +498,6 @@ class HotReload(BrowserTest):
         with open(path, encoding="utf-8") as fh:
             original = fh.read()
 
-        def save(text):
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write(text)
-
         def act(b):
             # On Linux, Vite pays no attention to a change that comes within 50 ms of one it has just noticed, and never looks
             # again. So the last of a quick series can be missed, as often without codemap as with it (compare.py counts
@@ -504,12 +508,12 @@ class HotReload(BrowserTest):
                 for last in [False] * edits + [True]:
                     time.sleep(0.1 if last else 0)
                     version += 1
-                    save(original.replace("Orders v1", "Orders v%d" % version))
+                    save_whole(path, original.replace("Orders v1", "Orders v%03d" % version))
                     time.sleep(gap)
-                self.assertTrue(b.reads("#title", "Orders v%d" % version), "an edit never reached the page")
+                self.assertTrue(b.reads("#title", "Orders v%03d" % version), "an edit never reached the page")
             moved = original.replace("async function add", "// one\n// two\nasync function add", 1)
             time.sleep(0.1)
-            save(moved.replace("Orders v1", "Orders moved"))
+            save_whole(path, moved.replace("Orders v1", "Orders moved"))
             self.assertTrue(b.reads("#title", "Orders moved"))
             self.assertTrue(b.run("return window.stayed === true"), "the page was loaded again")
             b.click("#add")
@@ -732,8 +736,7 @@ class NextJs(BrowserTest):
             with open(path, encoding="utf-8") as fh:
                 text = fh.read()
             for v in range(2, 9):
-                with open(path, "w", encoding="utf-8") as fh:
-                    fh.write(text.replace("Orders v1", "Orders v%d" % v))
+                save_whole(path, text.replace("Orders v1", "Orders v%d" % v))
                 time.sleep(0.05)
             self.assertTrue(b.reads("#title", "Orders v8"), "an edit never reached the page")
             self.assertTrue(b.run("return window.stayed === true"), "the page was loaded again")
