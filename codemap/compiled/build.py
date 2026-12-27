@@ -52,6 +52,11 @@ GO_VALUES = {
     "-overlay",
     "-pkgdir",
 }
+DOTNET_BUILDS = ("build", "msbuild", "publish", "pack", "watch", "vstest", "clean", "restore")
+DOTNET_VALUES = set(
+    "-c --configuration -f --framework -r --runtime -a --arch --os -v --verbosity --artifacts-path --property".split()
+)
+DOTNET_RUN_VALUES = DOTNET_VALUES | set("--project -p --file -lp --launch-profile -e --environment".split())
 TRIES = 12
 
 
@@ -93,6 +98,12 @@ def kind_of(argv):
         return "go run" if words[0] == "run" else "in copy" if words[0] == "test" else None
     if name == "java" and any(a.endswith(".java") for a in argv[1:]):
         return "java file"
+    if ext == ".cs":
+        return "cs file"
+    if name == "dotnet" and words:
+        if words[0] in ("run", "test"):
+            return "dotnet " + words[0]
+        return "cs file" if words[0].endswith(".cs") else "in copy" if words[0] in DOTNET_BUILDS else None
     return "in copy" if name in BUILD_TOOLS else None
 
 
@@ -161,7 +172,10 @@ class Builder:
             "cargo run": {"rs", "c"},
             "cargo test": {"rs", "c"},
             "go run": {"go"},
-        }.get(kind) or {f.lang for f in self.p.files.values()} & {"c", "rs", "go", "java"}
+            "cs file": {"cs"},
+            "dotnet run": {"cs"},
+            "dotnet test": {"cs"},
+        }.get(kind) or {f.lang for f in self.p.files.values()} & {"c", "rs", "go", "java", "cs"}
 
     def ready(self, argv, home):
         """(command, folder, settings), or None if this command needs nothing from us."""
@@ -170,7 +184,7 @@ class Builder:
             return None
         langs = self.languages(kind)
         if os.name == "nt":
-            if kind not in ("steps", "in copy"):
+            if kind not in ("steps", "in copy", "dotnet run", "dotnet test"):
                 sys.exit(
                     "Following programs that are built first doesn't work on Windows itself yet. It does inside WSL."
                 )
@@ -227,10 +241,10 @@ class Builder:
     def tell(self):
         checks = {"memory": "Memory checks are on.", "races": "Thread checks are on."}.get(self.used_checks, "")
         say(dim("  Built in %s. Recording %s functions. %s" % (ui.ms(self.took), format(self.functions, ","), checks)))
-        left = {r: v for r, v in self.copy.leave.items() if v and r in self.copy.files}
+        left = {r: v for r, v in self.copy.leave.items() if any(n >= 0 for n in v) and r in self.copy.files}
         if left:
             names = [
-                "%s:%d" % (r, n) if n else r for r in sorted(left) for n in sorted(left[r]) if n or left[r] == {0}
+                "%s:%d" % (r, n) if n else r for r in sorted(left) for n in sorted(left[r]) if n > 0 or left[r] == {0}
             ] or sorted(left)
             say(
                 dim(
@@ -253,6 +267,9 @@ class Builder:
                 env[k] = os.path.join(copy.tools, "bin", name) if name in c.COMPILERS else {"CC": "cc", "CXX": "c++"}[k]
         if os.name != "nt":
             env["RUSTC_WORKSPACE_WRAPPER"] = os.path.join(copy.tools, "rustc.sh")
+        if "cs" in copy.langs:
+            env["CustomAfterMicrosoftCommonTargets"] = os.path.join(copy.tools, "csharp", "codemap.targets")
+            env.update(MSBUILDDISABLENODEREUSE="1", UseSharedCompilation="false", DOTNET_CLI_USE_MSBUILD_SERVER="0")
         env["GOFLAGS"] = (env.get("GOFLAGS", "") + " -buildvcs=false").strip()
         return env
 
@@ -475,3 +492,53 @@ class Builder:
             os.path.join(self.p.root, rel),
             self.running(),
         )
+
+    # ── C# ──
+    def do_cs_file(self, argv, there, rel):
+        i = next(i for i, a in enumerate(argv) if a.endswith(".cs"))
+        folder = os.path.dirname(os.path.join(there, argv[i]))
+        if not os.path.isfile(os.path.join(there, argv[i])):
+            raise CannotBuild("There's no file called %s here." % argv[i])
+        if any(n.endswith(".csproj") for n in os.listdir(folder)):  # part of a project, so it can't run alone
+            what = ["--project", os.path.dirname(argv[i]) or "."]
+        else:
+            what = ["--file", argv[i]]
+        return self.do_dotnet_run(["dotnet", "run"] + what + ["--"] + argv[i + 1 :], there, rel)
+
+    def do_dotnet_run(self, argv, there, rel):
+        """Builds in the copy, then starts it from your own folder with the options you gave."""
+        options, given, what, i = [], [], None, argv.index("run") + 1
+        inside = lambda path: path if os.path.isabs(path) else os.path.normpath(os.path.join(there, path))
+        while i < len(argv) and argv[i].startswith("-") and argv[i] != "--":
+            word, _, value = argv[i].partition("=")
+            takes = argv[i] in DOTNET_RUN_VALUES and i + 1 < len(argv)
+            if word in ("--project", "--file", "-p") and (takes or value and word != "-p"):
+                what = ["--file" if word == "--file" else "--project", inside(value or argv[i + 1])]
+            elif argv[i] != "--no-build":
+                options += argv[i : i + 1 + takes]
+                if word in DOTNET_VALUES or word.startswith(("-p:", "--property:", "--self-contained", "--sc")):
+                    given += argv[i : i + 1 + takes]
+            i += 1 + takes
+        rest = argv[i + 1 :] if argv[i : i + 1] == ["--"] else argv[i:]
+        if not what and rest and rest[0].endswith(".cs") and not any(n.endswith("proj") for n in os.listdir(there)):
+            what, rest = ["--file", inside(rest[0])], rest[1:]
+        if not what:
+            what = ["--project", there]
+        self.build([["dotnet", "build", what[1]] + given], there)
+        run = ["dotnet", "run", "--no-build"] + what + options + (["--"] + rest if rest else [])
+        return run, os.path.join(self.p.root, rel), self.running()
+
+    def do_dotnet_test(self, argv, there, rel):
+        given, i = [], argv.index("test") + 1
+        while i < len(argv) and argv[i] != "--":
+            takes = argv[i] in DOTNET_VALUES and i + 1 < len(argv)
+            if takes or argv[i].startswith(("-p:", "--property:")):
+                given += argv[i : i + 1 + takes]
+            elif argv[i] in ("--project", "--solution") and i + 1 < len(argv):
+                given.insert(0, argv[i + 1])
+                takes = True
+            elif i == argv.index("test") + 1 and not argv[i].startswith("-"):
+                given.insert(0, argv[i])
+            i += 1 + takes
+        self.build([["dotnet", "build"] + given], there)
+        return self.do_in_copy(argv, there, rel)

@@ -151,7 +151,10 @@ class Launcher:
                 if k < len(last)
                 else name
             )
-        if name in ("cargo", "go") or name in BUILD_TOOLS:
+        if name == "dotnet" and "run" in last:
+            given = [b for a, b in zip(last, last[1:]) if a in ("--project", "-p", "--file")] + ["."]
+            return re.sub(r"\.csproj$", "", os.path.basename(os.path.normpath(os.path.join(home, given[0]))))
+        if name in ("cargo", "go", "dotnet") or name in BUILD_TOOLS:
             return " ".join([name] + [a for a in last[1:] if not a.startswith("-")][:2])
         return name
 

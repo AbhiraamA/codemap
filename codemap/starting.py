@@ -133,7 +133,7 @@ def start_commands(p):
         if has(d, n) and "spring-boot" in build or has(d, n) and "springframework.boot" in build:
             add(d, cmd, what, 0)
             break
-    for d, words, what, rank in built_programs(p, has) + php_programs(p, has):
+    for d, words, what, rank in built_programs(p, has) + dotnet_programs(p, has) + php_programs(p, has):
         add(d, words, what, rank)
     if not any(r[0] < 1 for r in found) or not found:
         for t in p.triggers:
@@ -152,6 +152,24 @@ def start_commands(p):
 
 MAIN = re.compile(r"\bmain\s*\([^;{)]*\)\s*(?:->\s*int\s*)?\{")
 NOT_THE_APP = re.compile(r"test|bench|example|sample|demo|fuzz|tutorial", re.I)
+
+
+def dotnet_programs(p, has):
+    """C# projects that make a program, not a library."""
+    out = []
+    folders = {"/".join(f.dir.split("/")[:n]) for f in p.files.values() if f.lang == "cs" for n in range(5)}
+    for d in sorted(folders, key=lambda d: (d.count("/"), d)):
+        try:
+            names = sorted(n for n in os.listdir(os.path.join(p.root, d)) if n.endswith(".csproj"))
+        except OSError:
+            continue
+        for n in names:
+            text, what = p.read(join(d, n)), join(d, n)
+            web = "Microsoft.NET.Sdk.Web" in text
+            if (web or re.search(r"<OutputType>\s*(Win)?Exe", text, re.I)) and not NOT_THE_APP.search(what):
+                words = ["dotnet", "run"] + (["--project", d] if d else [])
+                out.append(("", words, "ASP.NET Core app" if web else "C# program", 0 if web else 1))
+    return out[:4]
 
 
 def built_programs(p, has):

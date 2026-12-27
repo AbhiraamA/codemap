@@ -21,7 +21,7 @@ codemap/
   project.py model.py     a project: its files, its functions, and the links between them
   readers/                source code  ->  functions and calls. Never runs anything
   views/                  functions and calls  ->  maps, trees and lists
-  compiled/               builds a temporary copy of C, C++, Rust, Go and Java programs with recording added
+  compiled/               builds a temporary copy of C, C++, C#, Rust, Go and Java programs with recording added
   recorders/              the code that runs inside the programs being watched, one per language
   live/                   starts programs, collects what the recorders say, draws the live screens
   trace/                  the older run-then-report command
@@ -64,8 +64,8 @@ It also reads a file named `speed`: how many seconds to pause at each step.
 ### Adding a language that's built first
 
 1. Write a recorder in `recorders/`.
-2. Add a file in `compiled/` with `params`, `skip`, `offset`, `start` and `END`. `compiled/go.py` is the shortest one to copy.
+2. Add a file in `compiled/` with `params`, `skip`, `offset`, `start` and `END`. `compiled/go.py` is the shortest one to copy. If one piece of code at the start of each function isn't enough, give it `find` and `pieces` instead, like `compiled/csharp.py`.
 3. Say how to build it in `compiled/build.py`.
 4. Add a test with a bug planted in it. It has to show that lines don't move and no project file changes.
 
-If the compiler rejects something we added, `Copy.give_way` leaves that one function alone and builds again.
+If the compiler rejects something we added, `Copy.give_way` leaves that one function alone and builds again. For C# it first tries that function without looking at what it's given.

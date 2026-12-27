@@ -1,6 +1,11 @@
 """Programs that are built first. Each has bugs planted in it, and none of their files may change."""
 
-from codemap.compiled import c, go, insert, java, rust
+import os
+import shutil
+import subprocess
+import unittest.mock
+
+from codemap.compiled import c, csharp, go, insert, java, rust
 from codemap.compiled.problems import ProblemReader
 
 from .helpers import ProjectTest, needs
@@ -253,6 +258,167 @@ class Java(ProjectTest):
         self.check(out, "Stopped: NullPointerException")
 
 
+class CSharp(ProjectTest):
+    PROJECT = """
+        <Project Sdk="Microsoft.NET.Sdk">
+          <PropertyGroup>
+            <OutputType>Exe</OutputType>
+            <TargetFramework>net10.0</TargetFramework>
+            <ImplicitUsings>enable</ImplicitUsings>
+            <Nullable>enable</Nullable>
+            <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+          </PropertyGroup>
+        </Project>
+        """
+    FILES = {
+        "shop.csproj": PROJECT,
+        "Program.cs": """
+            using Shop;
+
+            var cart = new Cart("ana", password: "hunter2");
+            cart.Add(new Item("tea", 3));
+            cart.Add(new Item("milk", 1));
+            Console.WriteLine($"{cart.Total} {(cart.Total > 1 ? "}" : "{")} {string.Join(",", cart.Names())}");
+            await cart.Save();
+            await foreach (var n in cart.Stream(2)) Console.WriteLine(Tools.Half(n));
+            Func<int, int> grow = n => { return Twice(n) + 1; };
+            var hits = grow(4);
+            Console.WriteLine($"{Tools.Try("42", out var parsed)} {parsed} {new Point(1, 2) + new Point(3, 4)}");
+            Tools.Bump(ref hits, stackalloc int[] { 1, 2 });
+            Console.WriteLine(hits);
+            try { cart.Fail(); } catch (InvalidOperationException e) { Console.WriteLine(e.Message); }
+            Tools.Longest(null!);
+
+            static int Twice(int n) => n * 2;
+            """,
+        "Shop.cs": """
+            namespace Shop;
+            public record Item(string Name, int Price) { public override string ToString() => throw new Exception("looked"); }
+            public readonly struct Point
+            {
+                readonly int x, y;
+                public Point(int x, int y) { this.x = x; this.y = y; }
+                public static Point operator +(Point a, Point b) => new(a.x + b.x, a.y + b.y);
+                public override string ToString() => $"({x},{y})";
+            }
+            public class Cart
+            {
+                readonly List<Item> items = new();
+                public Cart(string owner, string password) { }
+                public int Total { get => items.Sum(i => i.Price); }
+                public void Add(Item item) => items.Add(item);
+                public IEnumerable<string> Names()
+                {
+                    foreach (var i in items)
+                        yield return Clean(i.Name);
+                }
+                static string Clean(string s) => s.Trim();
+                public async Task Save() => await Task.WhenAll(Write("a"), Write("b"));
+                async Task<int> Write(string where)
+                {
+                    await Task.Delay(5);
+                    return await Flush(where);
+                }
+                async ValueTask<int> Flush(string where) { await Task.Yield(); return where.Length; }
+                public async IAsyncEnumerable<int> Stream(int n)
+                {
+                    for (int i = 0; i < n; i++) { await Task.Delay(1); yield return i * 10; }
+                }
+                public void Fail() => throw new InvalidOperationException("no");
+            }
+            static class Tools
+            {
+                public static int Half(int n) { return n / 2; }
+                public static bool Try(string s, out int value) => int.TryParse(s, out value);
+                public static void Bump(ref int n, ReadOnlySpan<int> by) { foreach (var b in by) n += b; }
+                public static int Longest(string s) { return s.Length; }
+            }
+            """,
+    }
+
+    def setUp(self):
+        super().setUp()
+        quiet = {"DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1"}
+        patch = unittest.mock.patch.dict(os.environ, quiet)
+        patch.start()
+        self.addCleanup(patch.stop)
+        if shutil.which("dotnet"):  # aim at the .NET that's installed, so that nothing has to be downloaded
+            major = (
+                subprocess.run(["dotnet", "--version"], capture_output=True, cwd=self.dir).stdout.decode().split(".")[0]
+            )
+            self.write("shop.csproj", self.PROJECT.replace("net10.0", "net%s.0" % major))
+
+    @needs("dotnet")
+    def test_dotnet_run(self):
+        before = self.everything()
+        out = self.codemap("watch", "--print", "--all", "dotnet", "run")
+        self.assertEqual(before, self.everything())
+        self.check(out, "4 } tea,milk", "True 42 (4,6)", "12", "Exit code 134", without=["hunter2", "Not recorded"])
+        self.check(out, 'Cart.Cart()  owner="ana", password=•••', "Cart.Add()  item=Item", 'yields "tea"', "yields 10")
+        self.check(
+            out, 'Tools.Try()  s="42", out value', "Tools.Bump()  ref n, by", "Cart.Fail() ╌╌▷ (top level)  raised"
+        )
+        # each step has the right parent, however the work was passed around
+        self.check(
+            out,
+            'Cart.Write() ──▶ Cart.Flush()  where="b"',
+            "Cart.Save() ──▶ Cart.Write()",
+            "(top level) ──▶ Tools.Half()",
+        )
+        self.check(out, "block in (top level) ──▶ Twice()  n=4", "Cart.Names() ──▶ Cart.Clean()")
+        self.check(out, "Stopped: NullReferenceException", "Tools.Longest()   Shop.cs:40")
+
+    @needs("dotnet")
+    def test_many_at_once(self):
+        """Threads, tasks and loops that pass work around: nothing may be lost, or have the wrong parent."""
+        self.write("Program.cs", """
+            using System.Collections.Concurrent;
+            class Load
+            {
+                static long sum;
+                static int Leaf(int n) { return n + 1; }
+                static void Work(int n) { Interlocked.Add(ref sum, Leaf(n)); }
+                static async Task Request(int id) { await Task.WhenAll(Part(id), Part(id)); }
+                static async Task Part(int id) { await Task.Delay(id % 3); Check(id); }
+                static void Check(int id) { Interlocked.Increment(ref sum); }
+                static async Task Main()
+                {
+                    Parallel.For(0, 20000, Work);
+                    var all = Enumerable.Range(0, 20).Select(t => new Thread(() => { for (int i = 0; i < 500; i++) Work(i); })).ToList();
+                    all.ForEach(t => t.Start());
+                    all.ForEach(t => t.Join());
+                    await Task.WhenAll(Enumerable.Range(0, 1000).Select(Request));
+                    Console.WriteLine("sum " + sum);
+                }
+            }
+            """)  # fmt: skip
+        os.unlink(os.path.join(self.dir, "Shop.cs"))
+        links = self.links("dotnet", "run", said="sum 202517000")
+        self.assertEqual(30000, links[("Load.Work()", "Load.Leaf()")])
+        self.assertEqual(2000, links[("Load.Request()", "Load.Part()")])
+        self.assertEqual(2000, links[("Load.Part()", "Load.Check()")])
+        self.assertEqual({"Load.Part()"}, {a for a, b in links if b == "Load.Check()"})
+
+    @needs("dotnet")
+    def test_give_way(self):
+        """When the compiler turns down something we added, only that one function is left alone."""
+        self.write(
+            "Program.cs",
+            """
+            using Later = System.Threading.Tasks.Task<int>;
+            Console.WriteLine(await Odd.Slow() + Odd.Fine(2));
+            static class Odd
+            {
+                public static async Later Slow() => await Task.FromResult(2);
+                public static int Fine(int n) => n;
+            }
+            """,
+        )
+        os.unlink(os.path.join(self.dir, "Shop.cs"))
+        out = self.codemap("watch", "--print", "--all", "dotnet", "run")
+        self.check(out, "  4", "Odd.Fine()  n=2", "Recording 2 functions", "didn't accept it there: Program.cs:5")
+
+
 class Inserting(ProjectTest):
     def rewrite(self, language, text):
         return insert.Inserter().rewrite(language, "x", text)
@@ -265,6 +431,10 @@ class Inserting(ProjectTest):
             ),
             (rust, "fn a<T: Fn(u8) -> u8>(f: T) {\n}\nmacro_rules! m { () => { fn no() {} } }\nasync fn b() {\n}\n"),
             (go, "package x\n\nfunc a(b, c int) (d int) {\n\treturn\n}\n"),
+            (
+                csharp,
+                "class A\n{\n  // int no() { }\n  int B => C(\n    1);\n  int C(int n)\n    => n;\n  void D() { E(() => { \n }); }\n}\n",
+            ),
             (java, "class A {\n  A(int a) {\n    this();\n  }\n}\n"),
         ):
             new = self.rewrite(language, text)

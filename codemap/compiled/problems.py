@@ -124,16 +124,20 @@ class ProblemReader:
         if said[1] == 1:
             self.said[n] = ["", 0]
             return self.panic(line, said[0].group(1), int(said[0].group(2)))
-        m = re.match(r"(?:panic|fatal error): (.*)|Exception in thread \"[^\"]*\" ([\w.$]+(?:: .*)?)$", line)
-        if m:  # Go and Java: the reason comes first, then the steps that led there
-            self.said[n] = [re.sub(r"^java\.(lang|util)\.", "", m.group(1) or m.group(2)), 40]
+        m = re.match(
+            r"(?:panic|fatal error): (.*)|Exception in thread \"[^\"]*\" ([\w.$]+(?:: .*)?)$|Unhandled exception\. (.*)",
+            line,
+        )
+        if m:  # Go, Java and C#: the reason comes first, then the steps that led there
+            self.said[n] = [re.sub(r"^(java\.(lang|util)|System)\.", "", m.group(1) or m.group(2) or m.group(3)), 40]
         elif said[1]:
             at = re.match(r"\s+((?:/|[A-Za-z]:)[^:]+\.go):(\d+)", line) or re.match(
                 r"\s+at ([\w.$/]+)\(\w+\.java:(\d+)\)", line
             )
+            at = at or re.match(r"\s+at .* in (.*\.cs):line (\d+)$", line)
             path = at and (
                 at.group(1)
-                if at.group(1).endswith(".go")
+                if at.group(1).endswith((".go", ".cs"))
                 else re.sub(r"(\$\w+)*\.[\w$<>]+$", "", at.group(1)).split("/")[-1].replace(".", "/") + ".java"
             )
             if at and self.panic(said[0], path, int(at.group(2))):

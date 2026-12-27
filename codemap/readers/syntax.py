@@ -18,13 +18,13 @@ TOKENS = {
     "rs": BLOCK + r'|r(#*)".*?"\1|"(?:\\.|[^"\\])*"?|' + CHAR,
     "java": BLOCK + r'|""".*?(?:"""|\Z)|' + DQ + "|" + CHAR,
     "c": BLOCK + r'|\bR"([^()\\\s]*)\(.*?\)\1"|' + DQ + "|" + CHAR,
-    "cs": BLOCK + r'|""".*?(?:"""|\Z)|\$?@\$?"(?:""|[^"])*"?|' + DQ + "|" + CHAR,
+    "cs": BLOCK + r'|^[ \t]*\#[ \t]*(?:!|:|(?:end)?region|pragma|error|warning|nullable|line)[^\n]*|"|' + CHAR,
+    "kt": BLOCK + '|"|' + CHAR,
     "php": BLOCK + r'|\#(?!\[)[^\n]*|"(?:\\.|[^"\\])*"?|' + r"'(?:\\.|[^'\\])*'?",
     "rb": r"^=begin.*?^=end|\#(?!\{)[^\n]*|" + DQ + "|" + SQ,
 }
 
 
-TOKENS["kt"] = TOKENS["java"]
 TOKENS = {k: re.compile(v, re.S | re.M) for k, v in TOKENS.items()}
 REGEX_LIT = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/[a-z]*")
 
@@ -55,6 +55,67 @@ def template_end(s, i):
         else:
             i += 1
     return n, spans
+
+
+def string_end(s, i, lang):
+    """End of a C# or Kotlin string whose first quote is at i. Code inside its {...} can have strings of its own."""
+    n, k, j = len(s), i, i
+    while k < n and s[k] == '"':
+        k += 1
+    while j > 0 and lang == "cs" and s[j - 1] in "$@":
+        j -= 1
+    quotes, exact, dollars = k - i, "@" in s[j:i], s[j:i].count("$")
+    raw = quotes >= 3 and not exact
+    if quotes == 2 and not exact:
+        return k
+    if raw and lang == "kt" and quotes >= 6:
+        return k
+    close = '"' * (3 if lang == "kt" else quotes) if raw else '"'
+    hole = "${" if lang == "kt" else "{" * max(dollars, 1) if raw else "{"
+    k = i + len(close)
+    while k < n:
+        c = s[k]
+        if c == '"':
+            if exact and s[k + 1 : k + 2] == '"':
+                k += 2
+            elif s.startswith(close, k):
+                k += len(close)
+                while raw and s[k : k + 1] == '"':
+                    k += 1
+                return k
+            else:
+                k += 1
+        elif c == "\\" and not raw and not exact:
+            k += 2
+        elif c == "\n" and not raw and not exact:
+            return k
+        elif (dollars or lang == "kt") and s.startswith(hole, k):
+            if hole == "{" and not raw and s[k + 1 : k + 2] == "{":
+                k += 2
+            else:
+                k = hole_end(s, k + len(hole), lang)
+        else:
+            k += 1
+    return n
+
+
+def hole_end(s, k, lang):
+    """End of the code inside a string that starts at k: just after the bracket that closes it."""
+    deep, start = 1, k
+    while k < len(s):
+        c = s[k]
+        if c == '"':
+            k = string_end(s, k, lang)
+            continue
+        m = re.compile(CHAR).match(s, k) if c == "'" else None
+        if m:
+            k = m.end()
+            continue
+        deep += {"{": 1, "}": -1}.get(c, 0)
+        k += 1
+        if not deep:
+            return k
+    return start
 
 
 def strip(src, lang):
@@ -93,6 +154,14 @@ def strip(src, lang):
             else:
                 a.append("/")
                 b.append("/")
+        elif t == '"' and lang in ("cs", "kt"):
+            e = string_end(src, s, lang)
+            t = src[s:e]
+            a.append(t)
+            b.append('"' + blank(t[1:-1]) + ('"' if t.endswith('"') else " ") if len(t) > 1 else t)
+        elif lang == "cs" and t.lstrip()[:1] == "#":
+            a.append(blank(t))
+            b.append(blank(t))
         elif t[:2] in ("/*", "//") or (t[0] == "#" and lang in ("php", "rb")) or t.startswith("=begin"):
             a.append(blank(t))
             b.append(blank(t))
