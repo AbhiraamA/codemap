@@ -331,6 +331,22 @@ PLAIN_TS = {
 }
 
 
+TYPING = {
+    "index.html": """
+        <!doctype html><title>In</title>
+        <button id="old">x</button><input id="who"><input id="pw" type="password"><p id="n"></p>
+        <script type="module" src="/main.ts"></script>
+        """,
+    "main.ts": """
+        const $ = (id: string) => document.getElementById(id) as HTMLInputElement
+        function typed(text: string) { $('n').textContent = String(text.length) }
+        function check(entry: string) { $('n').textContent = 'checked ' + entry.length }
+        $('who').addEventListener('input', () => typed($('who').value))
+        $('pw').addEventListener('keydown', (e) => { if (e.key === 'Enter') check($('pw').value) })
+        """,
+}
+
+
 @in_browser
 class PlainScripts(BrowserTest):
     """A Vite project with no settings file and no framework: older ways to ask, forms, and what a page keeps."""
@@ -386,18 +402,8 @@ class PlainScripts(BrowserTest):
 
     def test_typing(self):
         """Pressing a key starts something, like a click does. What's typed into a password box is never shown."""
-        self.write("index.html", """
-            <!doctype html><title>In</title>
-            <button id="old">x</button><input id="who"><input id="pw" type="password"><p id="n"></p>
-            <script type="module" src="/main.ts"></script>
-            """)  # fmt: skip
-        self.write("main.ts", """
-            const $ = (id: string) => document.getElementById(id) as HTMLInputElement
-            function typed(text: string) { $('n').textContent = String(text.length) }
-            function check(entry: string) { $('n').textContent = 'checked ' + entry.length }
-            $('who').addEventListener('input', () => typed($('who').value))
-            $('pw').addEventListener('keydown', (e) => { if (e.key === 'Enter') check($('pw').value) })
-            """)  # fmt: skip
+        for name, text in TYPING.items():
+            self.write(name, text)
 
         def act(b):
             b.type("#who", "Ana")

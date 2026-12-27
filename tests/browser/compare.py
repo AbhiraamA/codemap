@@ -3,6 +3,7 @@
 python -m tests.browser.compare hot react 10       quick edits: how many never reach the page?
 python -m tests.browser.compare next turbopack 6   clicks in Next.js: how many do nothing?
 python -m tests.browser.compare form 15            a form that leaves the page: how often is it seen?
+python -m tests.browser.compare typing 40          typing as soon as a page is there: are letters lost, and was its script running?
 """
 
 import os
@@ -290,8 +291,60 @@ def form(rounds):
     print("RESULT form: click seen %d, form seen %d, of %d" % (*seen, rounds))
 
 
+# Runs before anything else in the page and writes down what happens there. Asking from outside would delay the typing.
+WATCHER = """<script>
+    const at = () => Math.round(performance.now()), all = JSON.parse(sessionStorage.typing || '[]');
+    const page = { loaded: 0, keys: [], inputs: [] }; all.push(page);
+    const keep = () => { page.ran = window.ran || 0; sessionStorage.typing = JSON.stringify(all); };
+    addEventListener('load', () => { page.loaded = at(); keep(); });
+    for (const [kind, list] of [['keydown', page.keys], ['input', page.inputs]])
+      addEventListener(kind, (e) => { list.push([at(), !!window.ran, kind === 'input' ? e.target.value : e.key]); keep(); }, true);
+    keep();
+</script>"""
+
+
+def typing(rounds):
+    """Exactly what test_typing does first, with a new server and browser each time."""
+    total = {}
+    for i, codemap in turns(rounds):
+        test = t.PlainScripts("test_typing")
+        test.setUp()
+        fresh()
+        try:
+            test.write("index.html", t.TYPING["index.html"].replace("<title>In</title>", "<title>In</title>" + WATCHER))
+            test.write("main.ts", t.TYPING["main.ts"] + "\n;(window as any).ran = Math.round(performance.now())\n")
+            with Run(test, codemap, [*t.VITE, "--port"]) as run:
+                b = run.browser
+                b.go(run.url)
+                assert b.until("!!document.querySelector('#old')")
+                b.type("#who", "Ana")
+                counted = b.reads("#n", "3", seconds=6)
+                pages, box = b.run("return [JSON.parse(sessionStorage.typing), document.querySelector('#who').value]")
+                now, count = b.run("return window.ran || 0"), b.text("#n")
+            keys, inputs = ([e for p in pages for e in p[k]] for k in ("keys", "inputs"))
+            early = not all(ran for _, ran, _ in keys + inputs) or not keys + inputs and not now
+            n = total.setdefault(codemap, dict(tries=0, failed=0, early=0, lost_early=0, lost_later=0, box=0, reloads=0, events={}))  # fmt: skip
+            n["tries"] += 1
+            n["failed"] += not counted
+            n["early"] += early
+            n["lost_early" if early else "lost_later"] += not counted
+            n["box"] += box != "Ana"
+            n["reloads"] += len(pages) > 1
+            n["events"][len(inputs)] = n["events"].get(len(inputs), 0) + 1
+            gap = min([e[0] for e in keys + inputs] or [0]) - now
+            print("  round %d %-7s counted %s, box %r, count %r, input events %d, main.ts ran at %s ms, typing began %d ms later, pages %d" % (i, "codemap" if codemap else "plain", counted, box, count, len(inputs), now, gap, len(pages)), flush=True)  # fmt: skip
+            if not counted or early:
+                print("    " + repr(pages), flush=True)
+        finally:
+            test.doCleanups()
+    for codemap, n in sorted(total.items()):
+        print("RESULT typing %-7s %s" % ("codemap" if codemap else "plain", n))
+
+
 if __name__ == "__main__":
     signal.signal(signal.SIGINT, signal.default_int_handler)
     what, *rest = sys.argv[1:]
     print(t.WANTED, sys.platform)
-    {"hot": hot, "fair": fair, "blank": blank, "next": nextjs, "form": form}[what](*rest[:-1], int(rest[-1]))
+    {"hot": hot, "fair": fair, "blank": blank, "next": nextjs, "form": form, "typing": typing}[what](
+        *rest[:-1], int(rest[-1])
+    )

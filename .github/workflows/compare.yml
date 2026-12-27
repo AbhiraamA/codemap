@@ -1,0 +1,30 @@
+name: compare                 # temporary: does codemap cause what the tests found, or does it happen anyway?
+on:
+  push:
+    paths: [tests/browser/compare.py, .github/workflows/compare.yml]
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        busy: [0, 3]           # how many programs keep the machine busy meanwhile
+        part: [1, 2, 3, 4]
+        exclude:
+          - {busy: 3, part: 3}
+          - {busy: 3, part: 4}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci --prefix tests/browser
+      - run: |
+          for i in $(seq ${{ matrix.busy }}); do python -c "while True: pass" & done
+          python -u -m tests.browser.compare typing 35
+        env:
+          CODEMAP_BROWSER: safari
