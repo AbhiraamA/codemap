@@ -35,11 +35,35 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: "8.3"
+      - run: npm ci --prefix tests/browser      # only for the browser tests. Never part of codemap
+        if: runner.os != 'Windows'
       - run: pip install .
       - run: codemap --version
       - run: python -m unittest discover -s tests -t . -v
       - run: python tools/single_file.py
       - run: python dist/codemap.pyz map
+  browsers:                                  # Chrome is covered above
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            browser: firefox
+          - os: macos-latest
+            browser: safari
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci --prefix tests/browser
+      - run: python -m unittest tests.test_browser -v
+        env:
+          CODEMAP_BROWSER: ${{ matrix.browser }}
   tidy:
     runs-on: ubuntu-latest
     steps:

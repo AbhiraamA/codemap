@@ -32,7 +32,8 @@ class Storage:
                 [("Nothing has been saved or read yet, as far as I can see.", None)],
                 [],
                 [("I can follow SQL databases, Redis, MongoDB and files from Python and Node, and databases that", -1)],
-                [("OpenTelemetry reports from any language. Use your app, then look again.", -1)],
+                [("OpenTelemetry reports from any language. Also what a web page keeps in your browser.", -1)],
+                [("Use your app, then look again.", -1)],
             ]
         out = []
         count = lambda k: sum(k["n"][op] for op in ("saves", "changes", "deletes"))

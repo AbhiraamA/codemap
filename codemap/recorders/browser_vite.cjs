@@ -18,7 +18,7 @@ const ALONE = '{f(){return 0},i(){},r(m,v){return v},x(m,e){return e},o(){},z(m,
 
 function names(p, out) {                               // a parameter -> the names it creates
   if (!p) return;
-  if (p.type === 'Identifier') out.push(p.name);
+  if (p.type === 'Identifier') { if (p.name !== 'this') out.push(p.name); }
   else if (p.type === 'ObjectPattern') p.properties.forEach((q) => names(q.value || q.argument, out));
   else if (p.type === 'ArrayPattern') p.elements.forEach((q) => names(q, out));
   else if (p.type === 'AssignmentPattern') names(p.left, out);
@@ -50,7 +50,7 @@ function instrument(code, tree, map, rel, more = {}) {
   };
   const cuts = [], made = [], stack = [];              // stack: the variable of each function we're inside, or null
   const cut = (pos, side, text) => cuts.push([pos, side, text, cuts.length]);
-  const inside = () => { for (let i = stack.length - 1; i >= 0; i--) if (stack[i]) return stack[i].v; return null; };
+  const inside = () => { for (let i = stack.length - 1; i >= 0; i--) if (stack[i]) return stack[i].v || null; return null; };
   function body(n, open, close, wrap) {
     const b = n.body;
     if (b.type === 'BlockStatement') {
@@ -76,8 +76,10 @@ function instrument(code, tree, map, rel, more = {}) {
       else if (name && !NOT_THEIRS.test(name)) name += '()';
       else name = null;
       n.params.forEach((p) => go(p, n, 'params', owner));      // these run before the body, so they're not inside it
-      const from = inside(), v = '$cm' + stack.length + '_' + made.length;
-      if (n.generator) stack.push(null);
+      // Next.js moves functions like these somewhere else, and sends along whatever they use from around them.
+      const apart = n.body.type === 'BlockStatement' && n.body.body.some((x) => /^use (server|cache)/.test(x.directive || ''));
+      const from = apart ? null : inside(), v = '$cm' + stack.length + '_' + made.length;
+      if (n.generator) stack.push(apart ? {} : null);
       else if (name && line) {
         const given = [];
         if (args) n.params.forEach((p) => names(p, given));
@@ -89,10 +91,10 @@ function instrument(code, tree, map, rel, more = {}) {
         const w = '$cn' + cuts.length;
         if (n.async) { body(n, `const ${w}=${ready}().s(${from || ''});try{`, `}finally{${cm}.t(${w})}`); stack.push({ v: w, silent: true }); }
         else { body(n, `const ${w}=${cm}.n(${from});try{`, `}finally{${cm}.q(${w})}`); stack.push({ v: from, quiet: true }); }
-      } else stack.push(null);
+      } else stack.push(apart ? {} : null);
     } else {
       const me = stack[stack.length - 1];
-      if (me && !me.quiet) {
+      if (me && me.v && !me.quiet) {
         if (n.type === 'ReturnStatement' && n.argument && !me.silent) { cut(n.start + 6, 1, ` ${cm}.r(${me.v},(`); cut(n.argument.end, -1, '))'); }
         else if (n.type === 'AwaitExpression') { cut(n.start, 1, `${cm}.k(${me.v},`); cut(n.argument.start, 1, `${cm}.z(${me.v},(`); cut(n.end, -1, ')))'); }
         else if (n.type === 'CatchClause') cut(n.body.start + 1, 1, `${cm}.k(${me.v});`);
@@ -265,4 +267,4 @@ function attach(cm) {
   } catch (e) { cm.trouble(e); }
   return true;
 }
-module.exports = { attach, instrument, answer, plugin };
+module.exports = { attach, instrument, answer, plugin, MARK };

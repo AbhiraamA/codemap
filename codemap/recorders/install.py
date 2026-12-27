@@ -12,6 +12,7 @@ FILES = {
     "browser_page.js": "browser_page.js",
     "browser_vite.cjs": "browser_vite.cjs",
     "browser_plain.cjs": "browser_plain.cjs",
+    "browser_next.cjs": "browser_next.cjs",
     "browser_empty.config.mjs": "browser_empty.config.mjs",
 }
 

@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -375,6 +376,68 @@ class PlainScripts(BrowserTest):
         self.assertRegex(self.trip(out, "carts"), r"putCart\(\)(.*\n)+saves .*item: \"tea\", password: •••")
         self.check(out, "IndexedDB shop", "sessionStorage", without=("zzz", "eyJ"))
 
+    def test_typing(self):
+        """Pressing a key starts something, like a click does. What's typed into a password box is never shown."""
+        self.write("index.html", """
+            <!doctype html><title>In</title>
+            <button id="old">x</button><input id="who"><input id="pw" type="password"><p id="n"></p>
+            <script type="module" src="/main.ts"></script>
+            """)  # fmt: skip
+        self.write("main.ts", """
+            const $ = (id: string) => document.getElementById(id) as HTMLInputElement
+            function typed(text: string) { $('n').textContent = String(text.length) }
+            function check(entry: string) { $('n').textContent = 'checked ' + entry.length }
+            $('who').addEventListener('input', () => typed($('who').value))
+            $('pw').addEventListener('keydown', (e) => { if (e.key === 'Enter') check($('pw').value) })
+            """)  # fmt: skip
+
+        def act(b):
+            b.type("#who", "Ana")
+            self.assertTrue(b.reads("#n", "3"))
+            b.type("#pw", "open-sesame\ue007")
+            self.assertTrue(b.reads("#n", "checked 11"))
+
+        out = self.shop(act)
+        self.assertRegex(out, r'input[^\n]* ──▶ typed\(\)  text="Ana"')
+        self.assertRegex(out, r"keydown[^\n]* ──▶ check\(\)  entry=•••")
+        self.assertNotIn("sesame", out)
+
+    def test_only_this_computer(self):
+        """With --host, others on the network can open the app, but get nothing of codemap's and can't send it anything."""
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            try:
+                s.connect(("192.0.2.1", 9))  # sends nothing: only finds this computer's own address
+                lan = s.getsockname()[0]
+            except OSError:
+                lan = "127.0.0.1"
+        if lan.startswith("127."):
+            self.skipTest("not on a network")
+
+        def ask(host, port, path, data=None, **headers):
+            try:
+                with urllib.request.urlopen(
+                    urllib.request.Request("http://%s:%s%s" % (host, port, path), data, headers), timeout=20
+                ) as r:
+                    return r.status, r.read().decode()
+            except urllib.error.HTTPError as e:
+                e.close()
+                return e.code, ""
+
+        def act(b):
+            port = b.run("return location.port")
+            code, script = ask("localhost", port, "/@codemap/page.js")
+            relay, body = re.search(r'"same":"([^"]+)"', script).group(1), b'["abc",[]]'
+            self.assertEqual(ask("localhost", port, relay, body)[0], 204)
+            self.assertEqual(ask("localhost", port, "/@codemap/guess", body)[0], 404)
+            self.assertEqual(ask(lan, port, "/")[0], 200)
+            self.assertEqual(ask(lan, port, "/@codemap/page.js"), (200, ""))
+            self.assertEqual(ask(lan, port, relay, body)[0], 403)
+            other = {"Sec-Fetch-Site": "cross-site"}
+            self.assertEqual(ask("localhost", port, "/@codemap/page.js", **other), (200, ""))
+            self.assertEqual(ask("localhost", port, relay, body, **other)[0], 403)
+
+        self.shop(act, "--host")
+
     def test_leaving_the_page(self):
         out = self.shop(lambda b: b.click("#leave") or time.sleep(0.5))
         self.check(out, "submit #away", "POST /api/leave")
@@ -537,6 +600,223 @@ class PlainPage(BrowserTest):
         )  # fmt: skip
 
 
+NEXT = {
+    "package.json": '{"private": true, "scripts": {"dev": "next dev", "build": "next build"}}',
+    "next.config.mjs": "export default { cacheComponents: true, generateBuildId: () => 'same' };\n",
+    "app/layout.jsx": """
+        export default function Layout({ children }) {
+          return <html lang="en"><head><title>Shop</title></head><body>{children}</body></html>
+        }
+        """,
+    "app/page.jsx": """
+        import Orders from './orders'
+
+        async function loadTitle() {
+          'use cache'
+          return 'Shop'
+        }
+
+        export default async function Page() {
+          return <section><h2>{await loadTitle()}</h2><Orders /></section>
+        }
+        """,
+    "app/orders.jsx": """
+        'use client'
+        import { useState } from 'react'
+        import { hello } from './actions'
+        import { saveOrder } from './api'
+
+        export default function Orders() {
+          const [n, setN] = useState(0)
+
+          async function add() {
+            await saveOrder('tea')
+            setN((old) => old + 1)
+          }
+
+          return (
+            <main>
+              <h1 id="title">Orders v1</h1>
+              <button id="add" onClick={add}>Add</button>
+              <button id="greet" onClick={async () => { document.getElementById('said').textContent = await hello('Ana') }}>Greet</button>
+              <p id="n">{n}</p><p id="said"></p>
+            </main>
+          )
+        }
+        """,
+    "app/api.js": """
+        export async function saveOrder(what) {
+          const res = await fetch('/api/orders', { method: 'POST', body: JSON.stringify({ what }) })
+          return res.json()
+        }
+        """,
+    "app/actions.js": """
+        'use server'
+
+        export async function hello(name) {
+          return greeting(name)
+        }
+
+        function greeting(name) {
+          return 'Hello ' + name
+        }
+        """,
+    "app/api/orders/route.js": """
+        import { DatabaseSync } from 'node:sqlite'
+
+        const db = new DatabaseSync(':memory:')
+        db.exec('create table orders(id integer primary key, what text)')
+
+        export async function POST(req) {
+          const body = await req.json()
+          return Response.json({ id: insertOrder(body.what) })
+        }
+
+        function insertOrder(what) {
+          return Number(db.prepare('insert into orders(what) values (?)').run(what).lastInsertRowid)
+        }
+        """,
+}
+
+
+@in_browser
+class NextJs(BrowserTest):
+    """Experimental. One program is both the server and what makes the page."""
+
+    FILES = NEXT
+
+    def setUp(self):
+        super().setUp()  # Next wants its packages inside the project, not behind a link
+        os.unlink(os.path.join(self.dir, "node_modules"))
+        copy = ["cp", "-c", "-R"] if sys.platform == "darwin" else ["cp", "--reflink=auto", "-R"]
+        subprocess.run([*copy, PACKAGES, os.path.join(self.dir, "node_modules")], check=True)
+
+    def mine(self):
+        return {k: v for k, v in self.everything().items() if k.split(os.sep)[0] not in (".next", "node_modules")}
+
+    def dev(self, *args, env=None, sabotage=None):
+        port, before = free_port(), self.mine()
+
+        def act(b):
+            b.click("#add")
+            self.assertTrue(b.reads("#n", "1"), "clicking did nothing")
+            b.click("#greet")
+            self.assertTrue(b.reads("#said", "Hello Ana"))
+            b.run("window.stayed = true")
+            path = os.path.join(self.dir, "app", "orders.jsx")
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+            for v in range(2, 9):
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(text.replace("Orders v1", "Orders v%d" % v))
+                time.sleep(0.05)
+            self.assertTrue(b.reads("#title", "Orders v8"), "an edit never reached the page")
+            self.assertTrue(b.run("return window.stayed === true"), "the page was loaded again")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+
+        command = ["node", "node_modules/next/dist/bin/next", "dev", "-p", str(port), *args]
+        out = self.watching(command, "http://localhost:%d/" % port, act, NEXT_TELEMETRY_DISABLED="1", **(env or {}))
+        after = self.mine()
+        for made in ("next-env.d.ts", "AGENTS.md", "CLAUDE.md"):  # Next.js makes these by itself
+            after.pop(made, None)
+        self.assertEqual(before, after, "a project file changed")
+        return out
+
+    def followed(self, *args):
+        out = self.dev(*args)
+        steps = [r"in page /", r'1\. click "Add"', r"2\. add\(\) app/orders\.jsx:9", r'3\. saveOrder\(\) what="tea" app/api\.js:1',
+                 r"then in next", r"4\. answers POST /api/orders", r"5\. POST\(\).*route\.js:6", r'6\. insertOrder\(\) what="tea"']  # fmt: skip
+        self.assertRegex(self.trip(out, "orders"), r"[^\n]*\n ?".join(steps))
+        self.check(out, "hello()", "greeting()", "Page()", "loadTitle()", without=("Couldn't follow",))
+
+    def test_build(self):
+        """What `next build` makes is the same with and without codemap, apart from what differs every time anyway."""
+        env = dict(os.environ, PYTHONPATH=HOME, NEXT_TELEMETRY_DISABLED="1", XDG_CACHE_HOME=self.cache)
+        env["NEXT_SERVER_ACTIONS_ENCRYPTION_KEY"] = "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="
+
+        def built(*before):
+            shutil.rmtree(os.path.join(self.dir, ".next"), True)
+            command = [*before, "npm", "run", "build"]
+            r = subprocess.run(command, cwd=self.dir, env=env, capture_output=True, timeout=200)
+            self.assertEqual(r.returncode, 0, r.stdout.decode() + r.stderr.decode())
+            made = {k[6:]: v for k, v in self.everything().items() if k.startswith(".next" + os.sep)}
+            return {k: v for k, v in made.items() if k.split(os.sep)[0] in ("static", "server")}
+
+        plain, again, watched = built(), built(), built(sys.executable, "-m", "codemap", "watch", "--print")
+        steady = {k for k in plain if plain[k] == again.get(k)}
+        self.assertTrue({k for k in plain if k.startswith("static")} <= steady, "the scripts differ every time")
+        self.assertGreater(len(steady), len(plain) * 0.8)
+        self.assertEqual(set(plain), set(watched))
+        self.assertEqual([k for k in steady if plain[k] != watched[k]], [])
+        self.assertFalse([k for k, v in watched.items() if b"__cm" in v or b"codemap" in v])
+
+    def left_behind(self, bundler):
+        """Next keeps what it made in .next. Running it again without codemap must not bring any recording back."""
+        self.followed(bundler)
+        port, env = free_port(), dict(os.environ, NEXT_TELEMETRY_DISABLED="1")
+        command = ["node", "node_modules/next/dist/bin/next", "dev", "-p", str(port), bundler]
+        proc = subprocess.Popen(command, cwd=self.dir, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(proc.wait, 20)
+        self.addCleanup(proc.terminate)
+        at = "http://localhost:%d" % port
+        for _ in range(100):
+            try:
+                with urllib.request.urlopen(at + "/", timeout=60) as r:
+                    page = r.read().decode()
+                break
+            except OSError:
+                time.sleep(0.1)
+        scripts = set(re.findall(r'src="(/_next/[^"]+)"', page))
+        self.assertTrue(scripts)
+        for path in scripts:
+            with urllib.request.urlopen(at + path.replace("&amp;", "&"), timeout=60) as r:
+                page += r.read().decode()
+        self.assertIn("Orders v", page)
+        self.assertNotIn("__cm", page)
+        self.assertNotIn("codemap", page)
+        b = Browser()
+        try:
+            b.go(at)
+            self.assertTrue(b.until("!!document.querySelector('#add')"))
+            time.sleep(0.5)
+            b.click("#add")
+            self.assertTrue(b.reads("#n", "1"))
+        finally:
+            b.close()
+
+    def test_nothing_left_by_turbopack(self):
+        self.left_behind("--turbopack")
+
+    def test_nothing_left_by_webpack(self):
+        self.left_behind("--webpack")
+
+    def test_old_node(self):
+        self.write("old.cjs", "require('module').registerHooks = undefined;")
+        out = self.dev(env={"NODE_OPTIONS": '--require "%s"' % os.path.join(self.dir, "old.cjs")})
+        self.check(
+            out, "saveOrder()", "insertOrder()", without=("Couldn't follow",)
+        )  # unlike Vite, this needs nothing new
+
+    def test_our_part_throws(self):
+        self.write("bad.cjs", """
+            Object.defineProperty(globalThis, '__codemapNext', { set() { throw new Error('no thanks'); }, configurable: true });
+            """)  # fmt: skip
+        out = self.dev(env={"NODE_OPTIONS": '--require "%s"' % os.path.join(self.dir, "bad.cjs")})
+        self.check(out, "Couldn't follow the browser part: no thanks", without=("saveOrder()",))
+
+    def test_settings_moved(self):
+        self.write("moved.cjs", """
+            const fs = require('fs'), read = fs.readFileSync;
+            fs.readFileSync = (p, ...r) => {
+              const text = read(p, ...r);
+              return /next.dist.server.config\\.js$/.test(String(p)) ? String(text).replaceAll('loadConfig(', 'readConfig(').replace('return loadConfig;', 'return readConfig;') : text;
+            };
+            """)  # fmt: skip
+        out = self.dev(env={"NODE_OPTIONS": '--require "%s"' % os.path.join(self.dir, "moved.cjs")})
+        self.check(out, "Couldn't follow the browser part: this version of Next.js", without=("saveOrder()",))
+
+
 @in_browser
 class WhenItCannot(BrowserTest):
     """Vite and Node change. When the browser part can't be followed, the app has to work anyway, and codemap says so."""
@@ -667,6 +947,32 @@ class NodeBody(ProjectTest):
     def test_watch(self):
         out = self.codemap("watch", "--print", "--all", "node", "server.js")
         self.check(out, "answer 5", "server() ──▶ on 'end'", "on 'end' ──▶ save()", without=("still there",))
+
+
+class OldScripts(ProjectTest):
+    """In Node 22.15 to 22.22.2 (and some 23, 24 and 25), `require` loses its cache in an imported script when anyone listens in."""
+
+    FILES = {
+        "old.cjs": """
+            #!/usr/bin/env node
+            'use strict';
+            const had = delete require.cache[__filename];
+            exports.go = function go() { return had && this === undefined ? 'fine' : 'changed'; };
+            exports.strict = (function () { return this === undefined; })();
+            """,
+        "main.mjs": """
+            import { go, strict } from './old.cjs';
+            const f = go;
+            console.log('answer', f(), strict);
+            """,
+    }
+
+    @needs("node", windows=True)
+    def test_watch(self):
+        before = self.everything()
+        out = self.codemap("watch", "--print", "--all", "node", "main.mjs")
+        self.check(out, "answer fine true", "go()")
+        self.assertEqual(before, self.everything())
 
 
 class FromPages(unittest.TestCase):
