@@ -271,6 +271,8 @@ class Watcher:
                 h - log - 4, 1, "%s  %s %s %s" % (ms(max(0, self.last.time)), who, arrow, whom), self.curses.A_BOLD
             )
             self.put(h - log - 3, 1, "   " + words)
+        for note in list(self.feed.notes)[-1:]:
+            self.put(h - log - 3, 1, note, self.color(ORANGE))
         self.put(
             h - log - 2,
             0,

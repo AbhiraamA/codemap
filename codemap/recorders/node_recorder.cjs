@@ -61,8 +61,10 @@
     while (left > 0) { Atomics.wait(cell, 0, 0, Math.min(left, 0.05) * 1000); left -= 0.05; if (left > 0) { speed(); if (!slow) return; } }
   }
 
+  // What is running right now. A request to a dev server only counts once something of yours happens in it.
+  const running = () => { const me = als.getStore(); if (me && me.wake) me.wake(); return me; };
   function enter(id, args) {
-    const by = als.getStore(), now = Date.now();
+    const by = running(), now = Date.now();
     if (now - win > 100) tick(now);
     const f = fns[id];
     if (!f.sent) { f.sent = true; write('fn', id, f.rel, f.line, f.name); }
@@ -300,7 +302,7 @@
   const kept = new Map();
   function store(...what) {
     const me = als.getStore();
-    if (!me) return;
+    if (!me || me.wake) return;
     const now = Date.now(), key = me.id + '|' + what[0] + '|' + (what[0] === 'sql' ? what[3].slice(0, 60) : what[1] + what[3]);
     let k = kept.get(key);
     if (!k || now - k.at > 100) { kept.set(key, k = { at: now, n: 0, late: k ? k.late : 0, what, me }); }
@@ -360,7 +362,7 @@
   const DATA = /\.(json|csv|txt|ya?ml|toml|xml|md|html|tsv|parquet|jsonl|ini|env|xlsx|png|jpe?g|pdf|log|dat)$/i;
   const file = (p, writes, adds) => {
     if (p instanceof URL) p = require('url').fileURLToPath(p);
-    if (typeof p !== 'string' || !als.getStore()) return;
+    if (typeof p !== 'string' || !als.getStore() || als.getStore().wake) return;
     const full = path.resolve(p), inside = full.startsWith(ROOT);
     if (/^\/(dev|proc|sys)\//.test(full) || full.startsWith(DIR) || /\.[cm]?[jt]sx?$/.test(full) || (inside ? full.slice(ROOT.length) : full).split(path.sep).slice(0, -1).some((d) => SKIP.has(d))) return;
     if (!writes && (!inside || !DATA.test(full))) return;
@@ -374,11 +376,17 @@
   Module.syncBuiltinESMExports();
 
   // ── talking to other programs ──
-  function reach(host, port, label) { const me = als.getStore(); if (me) write('out', me.call, me.id, String(host), +port || 0, label, Date.now() / 1000); }
+  function reach(host, port, label) { const me = running(); if (me) write('out', me.call, me.id, String(host), +port || 0, label, Date.now() / 1000); }
   const dc = require('diagnostics_channel'), clean = (p) => String(p || '/').split('?')[0].slice(0, 60);
   dc.subscribe('undici:request:create', ({ request }) => { try { const u = new URL(String(request.origin)); reach(u.hostname, u.port || (u.protocol === 'https:' ? 443 : 80), `${request.method} ${clean(request.path)}`); } catch {} });
-  const http = require('http'), send = http.ClientRequest.prototype.onSocket;
-  http.ClientRequest.prototype.onSocket = function (...a) { try { reach(this.host, this.port || (this.agent && this.agent.defaultPort) || (this.protocol === 'https:' ? 443 : 80), `${this.method} ${clean(this.path)}`); } catch {} return send.apply(this, a); };
+  const http = require('http');
+  // Node hands over a request's body outside the function that asked for it. Whoever listens first is who it belongs to.
+  const Message = http.IncomingMessage.prototype, askers = new WeakMap(), { on, emit } = Message;
+  const listens = function (name, f) { try { const me = als.getStore(); if (me && !askers.has(this)) askers.set(this, me); } catch {} return on.call(this, name, f); };
+  Message.on = Message.addListener = listens;
+  Message.emit = function (...a) { const me = als.getStore() ? undefined : askers.get(this); return me ? als.run(me, () => emit.apply(this, a)) : emit.apply(this, a); };
+  const ports = new WeakMap(), send = http.ClientRequest.prototype.onSocket;
+  http.ClientRequest.prototype.onSocket = function (...a) { try { reach(this.host, ports.get(a[0]) || (this.agent && this.agent.defaultPort) || (this.protocol === 'https:' ? 443 : 80), `${this.method} ${clean(this.path)}`); } catch {} return send.apply(this, a); };
   const cp = require('child_process'), launch = () => { const me = als.getStore(); if (me) write('launch', me.id); };
   for (const k of ['spawnSync', 'execSync', 'execFileSync']) { const f = cp[k]; cp[k] = function (...a) { launch(); return f.apply(this, a); }; }
   const spawn = cp.ChildProcess.prototype.spawn;
@@ -386,6 +394,34 @@
   const net = require('net'), listen = net.Server.prototype.listen, connect = net.Socket.prototype.connect;
   net.Server.prototype.listen = function (...a) { this.once('listening', () => { const at = this.address(); if (at && at.port) write('listen', at.port); }); return listen.apply(this, a); };
   const KNOWN = new Set([5432, 3306, 6379, 27017, 1433, 5672, 9092, 11211, 9200]);
-  net.Socket.prototype.connect = function (...a) { try { const o = Array.isArray(a[0]) ? a[0][0] : a[0]; const port = +(o && o.port !== undefined ? o.port : o); if (KNOWN.has(port)) reach((o && o.host) || 'localhost', port, 'connects'); } catch {} return connect.apply(this, a); };
+  net.Socket.prototype.connect = function (...a) { try { const o = Array.isArray(a[0]) ? a[0][0] : a[0]; const port = +(o && o.port !== undefined ? o.port : o); if (port) ports.set(this, port); if (KNOWN.has(port)) reach((o && o.host) || 'localhost', port, 'connects'); } catch {} return connect.apply(this, a); };
+  // ── a dev server: also follow the scripts it sends to the browser ──
+  if (env.CODEMAP_PAGE) try {
+    let at = false, ended = false;
+    const off = (why) => { if (!ended) { ended = true; write('browser', 'off', String(why).slice(0, 300)); } };
+    const passes = fns.push({ rel: 'dev server', line: 0, name: 'passes it on' }) - 1;
+    const using = require(path.join(__dirname, 'browser_vite.cjs')).attach({
+      to: env.CODEMAP_PAGE, root: ROOT, mine, off, oldest: '22.15', cache: path.join(DIR, 'vite-' + process.pid),
+      attached() { at = true; write('browser', 'on', 'vite'); },
+      trouble(e) { off((e && e.message) || e); },
+      skip(rel) { write('skip', rel); },
+      quietly: (f) => als.exit(f),
+      request(req, res, go) {
+        const me = { id: passes, call: null };
+        me.wake = () => {
+          me.wake = null; me.call = ++next;
+          const f = fns[passes];
+          if (!f.sent) { f.sent = true; write('fn', passes, f.rel, f.line, f.name); }
+          write('step', 'calls', me.call, passes, null, -1, Date.now() / 1000, 'MainThread', `${req.method} ${String(req.originalUrl || req.url).split('?')[0]}`.slice(0, 70));
+          res.once('close', () => leave(me, 'gives back', 'status ' + res.statusCode));
+        };
+        als.run(me, go);
+      },
+    });
+    if (using) {
+      const from = net.Server.prototype.listen;
+      net.Server.prototype.listen = function (...a) { this.once('listening', () => { setTimeout(() => { if (!at) off('its settings are read in a way I don\'t know'); }, 3000).unref(); }); return from.apply(this, a); };
+    }
+  } catch (e) { write('browser', 'off', String((e && e.message) || e).slice(0, 300)); }
   process.on('exit', () => { tick(Date.now()); if (fd !== null) write('bye'); });
 })();

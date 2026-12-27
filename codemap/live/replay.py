@@ -352,6 +352,8 @@ class LiveReplay(Replay):
         self.t, self.level, self.trimmed, self.started = feed, "functions", False, feed.spawned
         self.full = len(feed.steps) == feed.KEEP
         self.steps = list(feed.steps)
+        if any(p.get("page") for p in feed.procs.values()):  # what a page reports arrives a little late
+            self.steps.sort(key=lambda s: s.time)
         self.build()
 
     def tallies(self):

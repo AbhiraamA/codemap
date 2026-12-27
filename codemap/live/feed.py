@@ -13,6 +13,7 @@ from ..recorders.python_recorder import brief
 from ..trace.tracer import Call, Step
 from ..ui import clean, ms
 from .otel import otel_spans
+from .pages import Pages
 from .sql import read_sql
 
 SERVICES = {
@@ -37,7 +38,7 @@ class LiveFeed:
     KEEP = 20000
     main_file = None
 
-    def __init__(self, folder):
+    def __init__(self, folder, root=""):
         self.dir, self.files, self.steps, self.spawned = folder, {}, deque(maxlen=self.KEEP), []
         self.t0 = time.time()
         self.procs, self.ports, self.calls, self.seen, self.pairs = OrderedDict(), {}, {}, OrderedDict(), Counter()
@@ -49,6 +50,8 @@ class LiveFeed:
         self.runs, self.owners, self.services, self.batch, self.launches = [], {}, {}, [], {}
         self.copies, self.checked, self.problems, self.memory = [], "", OrderedDict(), {}  # for programs we built
         self.reader = ProblemReader(self.copies)
+        self.pages, self.notes = Pages(root), OrderedDict()  # what web pages report; what couldn't be followed, and why
+        self.over = OrderedDict()  # calls that ended a moment ago: something they set off may still be coming
         self.alike, self.branches = {}, 0  # programs with the same name; calls kept in `roots`
 
     # ── OpenTelemetry, for every language without its own recorder ──
@@ -62,6 +65,19 @@ class LiveFeed:
             def do_POST(self):
                 import zlib
 
+                if self.path.startswith("/page/"):
+                    h = self.headers
+                    self.send_response(
+                        feed.pages.take(
+                            self.path,
+                            h.get("Host"),
+                            h.get("Content-Length") or "",
+                            self.rfile.read,
+                            h.get("User-Agent") or "",
+                        )
+                    )
+                    self.send_header("Content-Length", "0")
+                    return self.end_headers()
                 try:
                     size = min(int(self.headers.get("Content-Length") or 0), 20_000_000)
                     body = self.rfile.read(size)
@@ -309,6 +325,11 @@ class LiveFeed:
                     self.read(f, json.loads(line))
                 except (ValueError, KeyError, IndexError, TypeError):
                     pass
+        for page, name, browser, m in self.pages.ready():
+            try:
+                self.read_page(page, name, browser, m)
+            except (ValueError, KeyError, IndexError, TypeError):
+                pass
         self.take_spans()
         self.found(self.reader.new())
         for key, p in list(self.procs.items()):  # which function started this program?
@@ -330,7 +351,8 @@ class LiveFeed:
         self.poll()
         self.found(self.reader.new(ended=True))
         for f in self.files.values():  # Windows can't delete files that are still open
-            f["fh"].close()
+            if f["fh"]:
+                f["fh"].close()
         self.server.shutdown()
         self.server.server_close()
 
@@ -371,6 +393,22 @@ class LiveFeed:
             out[info] = tuple(a + b for a, b in zip(old, n))
         return [(info,) + n for info, n in out.items()]
 
+    def read_page(self, page, name, browser, m):
+        """The same messages, from a web page. Loading a page again gives it the same box, with calls of its own."""
+        key = "page:%s:%s" % (browser, name)
+        f = self.files.setdefault(page, dict(fns={}, key=key, fh=None))
+        f["key"] = key
+        self.procs.setdefault(key, dict(name=name, lang=browser, ports=set(), page=True))
+        if m[0] == "step":
+            m[2], m[4] = (page, m[2]), m[4] and (page, m[4])
+        elif m[0] in ("out", "keep"):
+            m[1] = (page, m[1])
+        if m[0] == "bye":
+            for k in [k for k in self.calls if k[0] == key and k[1][0] == page]:
+                self.calls.pop(k).end = time.time() - self.t0
+        elif m[0] != "hello":
+            self.read(f, m)
+
     def read(self, f, m):
         kind, key = m[0], f["key"]
         if kind == "hello":
@@ -403,6 +441,11 @@ class LiveFeed:
             self.ports[m[1]] = key
             self.procs[key]["ports"].add(m[1])
             self.version += 1
+        elif kind == "browser":
+            if m[1] == "on":  # "vite" says more than where npm keeps it
+                self.procs[key]["name"] = clean(m[2])
+            else:
+                self.notes["Couldn't follow the browser part: " + clean(m[2])] = True
         elif kind == "skip":
             self.skipped.add(m[1])
         elif kind == "count":
@@ -412,7 +455,7 @@ class LiveFeed:
             _, what, cid, fid, pid, pfid, at, thread, data = m
             k = (key, cid)
             if what == "calls":
-                up = self.calls.get((key, pid)) if pid is not None else None
+                up = self.calls.get((key, pid)) or self.over.get((key, pid)) if pid is not None else None
                 if up is None and pfid >= 0:
                     up = Call(f["fns"][pfid], None, key)  # its details were skipped, but we know which it was
                 call = self.calls[k] = Call(f["fns"][fid], up, key)
@@ -420,6 +463,10 @@ class LiveFeed:
                 call = self.calls.get(k) if what == "yields" else self.calls.pop(k, None)
                 if call is None:
                     return
+                if what != "yields":
+                    self.over[k] = call
+                    if len(self.over) > 5000:
+                        self.over.popitem(last=False)
             self.batch.append(Step(what, at - self.t0, key, call, clean(data)))
         elif kind == "sql":
             _, cid, fid, system, where, text, params, at, n = m
@@ -430,14 +477,14 @@ class LiveFeed:
             self.keep(key, cid, f["fns"][fid], op, place, name, what, at, n)
         elif kind == "out":
             _, cid, fid, host, port, label, at = m
-            up = self.calls.get((key, cid)) or Call(f["fns"][fid], None, key)
+            up = self.calls.get((key, cid)) or self.over.get((key, cid)) or Call(f["fns"][fid], None, key)
             info = ("@", port, host) + (("link",) if label in ("connects", "opens") else ())
             self.target(info)
             self.batch.append(Step("calls", at - self.t0, key, Call(info, up, key), clean(label)))
 
     def keep(self, key, cid, by, op, place, name, what, at, n=1):
         """Something was saved or looked up: a table, a file, a key."""
-        up = self.calls.get((key, cid)) or Call(by, None, key)
+        up = self.calls.get((key, cid)) or self.over.get((key, cid)) or Call(by, None, key)
         info = ("@", "store", place, name)
         call = Call(info, up, key)
         self.batch.append(Step("calls", at - self.t0, key, call, op + (" " + clean(what) if what else "")))

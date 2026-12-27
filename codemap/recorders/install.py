@@ -9,6 +9,9 @@ FILES = {
     "python_start.py": "sitecustomize.py",  # Python runs a file with this name by itself when it starts
     "node_recorder.cjs": "node_recorder.cjs",
     "ruby_recorder.rb": "ruby_recorder.rb",
+    "browser_page.js": "browser_page.js",
+    "browser_vite.cjs": "browser_vite.cjs",
+    "browser_empty.config.mjs": "browser_empty.config.mjs",
 }
 
 
