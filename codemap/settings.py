@@ -28,6 +28,12 @@ LANGS = {
     ".cs": "cs",
     ".rb": "rb",
     ".php": "php",
+    ".r": "r",
+    ".ex": "ex",
+    ".exs": "ex",
+    ".erl": "erl",
+    ".hrl": "erl",
+    ".escript": "erl",
 }
 
 
@@ -57,6 +63,12 @@ LANG_NAMES = {
     ".cs": "C#",
     ".rb": "Ruby",
     ".php": "PHP",
+    ".r": "R",
+    ".ex": "Elixir",
+    ".exs": "Elixir",
+    ".erl": "Erlang",
+    ".hrl": "Erlang",
+    ".escript": "Erlang",
 }
 
 
@@ -94,6 +106,9 @@ SKIP_DIRS = {
     "Pods",
     ".eggs",
     "obj",
+    "renv",
+    "packrat",
+    "_build",
 }
 
 
@@ -148,6 +163,7 @@ MORE_KEYWORDS = {
         "rb": "def end unless until elsif and or not module begin rescue ensure when then yield puts require "
         "require_relative nil true false private public protected attr_reader attr_accessor lambda proc raise "
         "include extend",
+        "r": "function repeat next in library require source list c",
     }.items()
 }
 
@@ -156,6 +172,7 @@ MORE_KEYWORDS = {
 MORE_KEYWORDS["rs"] -= set("new default class switch case catch throw this sizeof interface do import".split())
 
 
+MORE_KEYWORDS["r"] -= set("switch case catch throw try new do this self super class static default".split())
 MORE_KEYWORDS["go"] -= set("class this catch throw try while do super enum union static sizeof".split())
 SIDE_DIRS = {
     "example",

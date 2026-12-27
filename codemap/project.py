@@ -13,8 +13,10 @@ from collections import OrderedDict, defaultdict
 from .model import File
 from .paths import join, norm
 from .readers.across import link_languages
+from .readers.beam import BeamReader
 from .readers.braces import BraceReader
 from .readers.python import PythonReader
+from .readers.r import RReader
 from .settings import JS_EXTS, LANGS, MAX_BYTES, SKIP_DIRS
 from .ui import clean
 
@@ -34,6 +36,8 @@ class Project:
             print("Reading %s files. This can take a minute." % format(len(self.files), ","), file=sys.stderr)
         PythonReader(self).run()
         BraceReader(self).run()
+        RReader(self).run()
+        BeamReader(self).run()
         link_languages(self)
         self.link()
 
@@ -68,7 +72,11 @@ class Project:
                     x for x in dirs if x not in SKIP_DIRS and not (os.path.exists(os.path.join(d, x, "pyvenv.cfg")))
                 )
                 names += [os.path.relpath(os.path.join(d, n), self.root) for n in files]
-        for rel in sorted(set(n.replace(os.sep, "/") for n in names)):
+        names = set(n.replace(os.sep, "/") for n in names)
+        fetched = {
+            join(n.rpartition("/")[0], "deps") + "/" for n in names if re.search(r"(^|/)(mix\.exs|rebar\.config)$", n)
+        }
+        for rel in sorted(n for n in names if not any(n.startswith(d) for d in fetched)):
             ext = os.path.splitext(rel)[1].lower()
             if ext not in LANGS or any(p in SKIP_DIRS for p in rel.split("/")[:-1]):
                 continue
@@ -86,6 +94,12 @@ class Project:
         self.dirs = defaultdict(list)
         for f in self.files.values():
             self.dirs[f.dir].append(f)
+
+    def listing(self, rel):
+        try:
+            return sorted(os.listdir(os.path.join(self.root, rel)))
+        except OSError:
+            return []
 
     def read(self, rel):
         try:

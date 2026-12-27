@@ -71,6 +71,8 @@ class Explorer:
                         "sets up": "sets up ",
                         "requests": "web request to ",
                         "runs": "starts ",
+                        "spawns": "starts a process: ",
+                        "messages": "sends a message to ",
                     }.get(how, "")
                     link(
                         fn,

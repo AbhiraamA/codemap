@@ -18,7 +18,7 @@ include = ["codemap*"]
 
 [tool.setuptools.package-data]
 "codemap" = ["help.txt"]
-"codemap.recorders" = ["*.c", "*.h", "*.cjs", "*.cs", "*.go", "*.java", "*.php", "*.rb", "*.rs"]
+"codemap.recorders" = ["*.c", "*.h", "*.cjs", "*.cs", "*.erl", "*.go", "*.java", "*.php", "*.R", "*.rb", "*.rs"]
 
 [tool.setuptools.dynamic]
 version = { attr = "codemap.__version__" }

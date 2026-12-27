@@ -302,7 +302,14 @@ def flow_tree(root, depth, ran=None, budget=400):
                 return
             left[0] -= 1
             last = i == len(kids) - 1
-            arm = {"passes": "┄┄▷ ", "sets up": "─⚡ ", "requests": "─⇄ ", "runs": "─$ "}.get(how, "─▶ ")
+            arm = {
+                "passes": "┄┄▷ ",
+                "sets up": "─⚡ ",
+                "requests": "─⇄ ",
+                "runs": "─$ ",
+                "spawns": "─⟳ ",
+                "messages": "─» ",
+            }.get(how, "─▶ ")
             more = to in seen and to.out
             count = ran.get(to, 0) if ran is not None else n
             text = dim(prefix + ("└" if last else "├") + arm) + tag(to, fn.file)
@@ -315,6 +322,8 @@ def flow_tree(root, depth, ran=None, budget=400):
                 text += dim("  handed over to run later")
             elif how in ("requests", "runs"):
                 text += dim("  by web request" if how == "requests" else "  started as its own program")
+            elif how in ("spawns", "messages"):
+                text += dim("  as a process of its own" if how == "spawns" else "  by sending it a message")
             if ran is not None and to.kind == "trigger" and to not in ran:
                 text += dim("  may have fired: its handler ran")
             if to is fn:
