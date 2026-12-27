@@ -25,7 +25,7 @@
 
 -record(s, {session, dir, root, skip, out, buffer = [], size = 0, said = #{}, lang = unknown,
             mods = #{}, fns = #{}, count = 0, next = 0, window = 0, used = #{}, missed = #{}, events = #{},
-            cold = #{}, pids = #{}, waiting = #{}, guard, offset, parents = #{}, ending = [], ahead = #{}, seen = #{}, deaf, script = false, paused = false}).
+            cold = #{}, pids = #{}, waiting = #{}, guard, offset, parents = #{}, ending = [], ahead = #{}, seen = #{}, deaf, script = false, told = #{}, gaps = false}).
 %% A process of yours. stack: [{Mfa, FnNumber, Call | null, Caller, has its own ending | tail, Message call | none}]
 -record(p, {stack = [], by = none, group = none, open = none, quiet = 0}).
 
@@ -150,7 +150,7 @@ heard_(M, S = #s{next = N}) when is_tuple(M), element(1, M) =:= trace_ts ->
         _ -> S1
     end;
 heard_({trace_delivered, all, _}, S) ->
-    S1 = flush_(write_("[\"bye\"]", count_cold_(report_(unheard_(all_met_(S)))))),
+    S1 = flush_(write_("[\"bye\"]", report_(settle_(all_met_(S))))),
     [From ! Ref || {From, Ref} <- S1#s.ending],
     S1#s{ending = []};
 heard_(_, S) -> S.
@@ -195,20 +195,15 @@ watch_(Us, Session, Ref) ->
         end
     end.
 
-pause_(S) ->                          % stop, throw away what's waiting, count the busiest functions from now on
+pause_(S) ->                          % stop, throw away what's waiting, only count the busiest functions from now on
     processes_(S, false),
-    Busy = drop_(#{}, S),
-    S1 = maps:fold(fun(Mfa, N, A) ->
-        A1 = case worth_it_(Mfa, A) of
-            true -> {Id, A0} = number_(Mfa, A), A0#s{missed = more_({maps:get(Mfa, A0#s.parents, -1), Id}, N, A0#s.missed)};
-            false -> A
-        end,
-        if N > 200 -> cool_(Mfa, A1); true -> A1 end
-    end, lists:foldl(fun meet_/2, S#s{paused = true}, lists:usort([M || {M, _, _} <- maps:keys(Busy)])), Busy),
-    S2 = flush_(report_(unheard_(S1))),
+    Busy = drop_(#{}, erlang:trace_delivered(all)),
+    S1 = lists:foldl(fun meet_/2, S#s{gaps = true}, lists:usort([M || {M, _, _} <- maps:keys(Busy)])),
+    S2 = maps:fold(fun(Mfa, N, A) when N > 200 -> cool_(Mfa, A); (_, _, A) -> A end, S1, Busy),
+    S3 = flush_(report_(settle_(S2))),
     S#s.guard ! carry_on_,
-    processes_(S2, true),
-    S2#s{pids = maps:map(fun(_, P) -> P#p{stack = [], open = none} end, S2#s.pids), waiting = #{}}.
+    processes_(S3, true),
+    S3#s{pids = maps:map(fun(_, P) -> P#p{stack = [], open = none} end, S3#s.pids), waiting = #{}}.
 
 meet_(M, S) when is_map_key(M, S#s.mods) -> S;
 meet_(M, S) ->
@@ -217,28 +212,34 @@ meet_(M, S) ->
         Rel -> follow_(M, learn_(M, Rel, S))
     end.
 
-%% The machine itself counts the calls of your functions, also while everything is paused. So if one ran only then, we
-%% still know that it did.
-all_met_(S = #s{paused = false}) -> S;
+%% The machine itself counts every call of your functions, also while we're not listening. `told` is how many of them we've
+%% passed on. So whatever went by unheard can be made up for, and a function that ran only then is known all the same.
+all_met_(S = #s{gaps = false}) -> S;
 all_met_(S) -> lists:foldl(fun({M, _}, A) -> meet_(M, A) end, S, code:all_loaded()).
-unheard_(S = #s{paused = false}) -> S;
-unheard_(S) ->
-    lists:foldl(fun(Mfa, A) ->
-        case not is_map_key(Mfa, A#s.said) andalso worth_it_(Mfa, A) andalso counted_(A, Mfa) of
-            N when is_integer(N), N > 0 -> {Id, A1} = number_(Mfa, A), A1#s{missed = more_({-1, Id}, N, A1#s.missed)};
-            _ -> A
-        end
-    end, S, [{M, F, A} || {M, Rel} <- maps:to_list(S#s.mods), Rel =/= false, {F, A} <- functions_(M)]).
+settle_(S = #s{gaps = false}) -> S;
+settle_(S) ->
+    lists:foldl(fun(Mfa, A) -> case worth_it_(Mfa, A) of true -> element(2, make_up_(Mfa, A)); false -> A end end,
+                S, [{M, F, A} || {M, Rel} <- maps:to_list(S#s.mods), Rel =/= false, {F, A} <- functions_(M)]).
+make_up_(Mfa, S = #s{told = Told}) ->
+    Old = maps:get(Mfa, Told, 0),
+    case counted_(S, Mfa) of
+        Old -> {same, S};
+        N when N < Old -> {same, S#s{told = Told#{Mfa => N}}};     % its module was loaded again, so the machine began at 0
+        N ->
+            {Id, S1} = number_(Mfa, S#s{told = Told#{Mfa => N}}),
+            {more, S1#s{missed = more_({maps:get(Mfa, S1#s.parents, -1), Id}, N - Old, S1#s.missed)}}
+    end.
 functions_(M) -> try erlang:get_module_info(M, functions) catch _:_ -> [] end.
 worth_it_(Mfa = {M, F, _}, S) ->
     maps:get(M, S#s.mods, false) =/= false andalso not hidden_(F) andalso
         case S#s.fns of #{Mfa := {_, _, helper_}} -> false; _ -> true end.
 
-drop_(Busy, S) ->
+drop_(Busy, Ref) ->                   % until the machine says that nothing is on its way any more
     receive
-        {trace_ts, _, call, {M, F, A}, _, _} -> drop_(more_({M, F, A}, 1, Busy), S);
-        M when is_tuple(M), element(1, M) =:= trace_ts -> drop_(Busy, S)
-    after 0 -> Busy
+        {trace_ts, _, call, {M, F, A}, _, _} -> drop_(more_({M, F, A}, 1, Busy), Ref);
+        M when is_tuple(M), element(1, M) =:= trace_ts -> drop_(Busy, Ref);
+        {trace_delivered, all, Ref} -> Busy
+    after 1000 -> Busy
     end.
 
 more_(K, N, Map) -> Map#{K => maps:get(K, Map, 0) + N}.
@@ -247,7 +248,7 @@ cool_(Mfa, S = #s{cold = Cold}) when is_map_key(Mfa, Cold) -> S;
 cool_(Mfa, S = #s{cold = Cold}) ->
     function_(S, Mfa, false),
     case worth_it_(Mfa, S) of
-        true -> counting_(S, Mfa, true), S#s{cold = Cold#{Mfa => {0, maps:get(Mfa, S#s.parents, -1)}}};
+        true -> S#s{cold = Cold#{Mfa => 1}, gaps = true};
         false -> S
     end.
 
@@ -255,7 +256,7 @@ tick_(S = #s{window = W}) ->
     case erlang:monotonic_time(millisecond) of
         Now when Now - W >= 100 ->
             Hot = [Mfa || {Mfa, N} <- maps:to_list(S#s.events), N > ?BUSY],
-            S1 = lists:foldl(fun cool_/2, count_cold_(report_(S)), Hot),
+            S1 = lists:foldl(fun cool_/2, report_(count_cold_(S)), Hot),
             (flush_(S1))#s{window = Now, used = #{}, events = #{}, waiting = fresh_(S1#s.waiting, Now)};
         _ -> S
     end.
@@ -268,14 +269,10 @@ report_(S) -> maps:fold(fun({A, B}, N, A1) -> write_(["[\"count\",", num_(A), $,
 
 count_cold_(S = #s{cold = C}) when map_size(C) =:= 0 -> S;
 count_cold_(S) ->
-    maps:fold(fun(Mfa, {Old, By}, A) ->
-        case counted_(S, Mfa) of
-            N when N > Old ->
-                {Id, A1} = number_(Mfa, A),
-                write_(["[\"count\",", num_(By), $,, num_(Id), $,, num_(N - Old), "]"], A1#s{cold = (A1#s.cold)#{Mfa => {N, By}}});
-            _ ->                     % it has gone quiet: describe its calls again
-                counting_(A, Mfa, false), ask_(Mfa, A),
-                A#s{cold = maps:remove(Mfa, A#s.cold)}
+    maps:fold(fun(Mfa, _, A) ->
+        case make_up_(Mfa, A) of
+            {more, A1} -> A1;
+            {same, A1} -> ask_(Mfa, A1), A1#s{cold = maps:remove(Mfa, A1#s.cold)}     % it has gone quiet: describe its calls again
         end
     end, S, S#s.cold).
 
@@ -635,7 +632,10 @@ called_now_(Pid, Mfa = {_, F, _}, Extra, T, S0) ->
     {Id, S4} = number_(Mfa, S3),
     {_, Up} = Parent,
     S5 = S4#s{parents = (S4#s.parents)#{Mfa => Up}},
-    {Call, S6} = begin_call_(Parent, Id, fun() -> given_(Mfa, Args, S5) end, T, S5),
+    {Call, S6} = case S5#s.cold of
+        #{Mfa := _} -> {null, S5};    % the machine's own count has this one already
+        _ -> begin_call_(Parent, Id, fun() -> given_(Mfa, Args, S5) end, T, S5#s{told = more_(Mfa, 1, S5#s.told)})
+    end,
     P3 = P2#p{stack = [{Mfa, Id, Call, From, Ending, Message} | P2#p.stack]},
     S7 = too_deep_(Mfa, P3#p.stack, S6),
     keep_(Pid, P3, too_large_(Mfa, Args, S7))

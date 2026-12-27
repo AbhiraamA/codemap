@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import unittest
+from collections import Counter
 
 from codemap.project import Project
 
@@ -334,7 +335,8 @@ class Erlang(ProjectTest):
             -module(late).
             -export([main/0]).
             main() -> code:add_patha(os:getenv("MORE")), trace:log(one(1.5)), filelib:mine(),
-                io:format("~p~n", [lists:sort([M || {M, _} <- code:all_loaded(), M =/= codemap_recorder])]), halt(3).
+                io:format("~p~n", [lists:sort([M || {M, _} <- code:all_loaded(), M =/= codemap_recorder])]),
+                case os:getenv("ENDING") of "halt" -> halt(3); _ -> init:stop(3) end.
             one(X) -> X + 1.
             """)  # fmt: skip
         built, more = os.path.join(self.cache, "built"), os.path.join(self.cache, "more")
@@ -345,7 +347,10 @@ class Erlang(ProjectTest):
         before = self.everything()
         os.environ["MORE"] = more
         self.addCleanup(os.environ.pop, "MORE", None)
-        for first in ([], ["-pa", more]):  # added when it's already running, as Mix does, or there from the start
+        self.addCleanup(os.environ.pop, "ENDING", None)
+        # The folder is added when it's already running, as Mix does, or there from the start.
+        for first, ending in (([], "stop"), (["-pa", more], "stop"), ([], "halt"), (["-pa", more], "halt")):
+            os.environ["ENDING"] = ending
             alone, watched, notes = self.alone_and_watched(
                 "erl", "-noshell", *first, "-pa", built, "-s", "late", "main"
             )
@@ -353,7 +358,9 @@ class Erlang(ProjectTest):
             self.assertEqual(3, alone[2], alone[0])
             self.assertIn("my own trace: 2.5", alone[0])
             seen = {n[4] for n in notes if n[0] == "fn"}
-            self.assertLessEqual({"late.one()", "trace.log()", "filelib.mine()"}, seen)
+            # halt() stops the machine that very moment, with whatever we hadn't written yet (see the flood test below).
+            wanted = {"late.one()", "trace.log()", "filelib.mine()"} if ending == "stop" else set()
+            self.assertLessEqual(wanted, seen)
         self.assertEqual(before, self.everything())
 
     @live
@@ -498,11 +505,19 @@ class ElixirLive(ProjectTest):
         # What was recorded is for the next test. System.halt() stops the machine that very moment, and what we hadn't got
         # round to by then is gone. Waiting for us would change what the program does.
 
+    def calls(self, notes):
+        """How often each function was called, going by what was recorded."""
+        name, made = {n[1]: n[4] for n in notes if n[0] == "fn"}, Counter()
+        for n in notes:
+            if n[0] == "count" or n[:2] == ["step", "calls"]:
+                made[name[n[2] if n[0] == "count" else n[3]]] += n[3] if n[0] == "count" else 1
+        return made
+
     @live
     @needs("elixir")
     def test_every_function_is_seen_in_a_flood(self):
-        # The same program, but one that ends the usual way. Calls that come too fast are counted, and not exactly, but a
-        # function that was called at all has to be there. So do those called only while we were catching up.
+        # The same program, but one that ends the usual way. A function that was called at all has to be there, also when
+        # that was only while we were catching up, and so does every call.
         end = "System.halt(3)"
         self.assertEqual(1, self.NOSY.count(end))
         self.write("nosy.exs", self.NOSY.replace(end, "exit({:shutdown, 3})"))
@@ -528,8 +543,9 @@ class ElixirLive(ProjectTest):
             self.assertEqual(code, alone[2], alone[1])
             self.assertNotIn("hunter", str(notes))
             self.assertEqual(set(), wanted - {n[4] for n in notes if n[0] == "fn"})
-            called = {n[3] for n in notes if n[0] == "step"} | {n[2] for n in notes if n[0] == "count"}
-            self.assertEqual(set(), wanted - {n[4] for n in notes if n[0] == "fn" and n[1] in called})
+            made = self.calls(notes)
+            self.assertEqual(set(), wanted - set(made))
+        self.assertEqual(dict({name: 1 for name in gaps}, **{"Gaps.flood()": 300 * 3001}), {k: made[k] for k in gaps})
         self.assertEqual(before, self.everything())
 
     @live
@@ -581,10 +597,13 @@ class ElixirLive(ProjectTest):
         alone, watched, notes = self.alone_and_watched("elixir", "many.exs")
         self.assertEqual(alone, watched)
         self.assertLess(len(notes), 20000)  # most of it is only counted
-        number = {n[1] for n in notes if n[0] == "fn" and n[4] == "Many.fib()"}
-        self.assertGreater(
-            sum(n[3] for n in notes if n[0] == "count" and n[2] in number), 10000
-        )  # of 832,000: too low is allowed
+        # We can't keep up with this, but the machine's own count says what went by. Not one call too few or too many.
+        true = {"one": 5000, "step": 5000 * 20, "fib": 635621, "main": 1}
+        true = dict(
+            {"Many.%s()" % k: n for k, n in true.items()}, **{"Shop.Cart.add()": 2001, "Shop.Cart.clear()": 5000}
+        )
+        made = self.calls(notes)
+        self.assertEqual(true, {k: made[k] for k in true})
         groups = [n[4] for n in notes if n[0] == "fn" and n[4].endswith(" process")]
         self.assertLess(len(groups), 5)  # processes that run the same code are one box
 
