@@ -117,7 +117,7 @@ A blank means it isn't covered.
 
 How this was tested:
 
-- Every live language in the table has an automated test, except Kotlin and C#.
+- Every live language in the table has an automated test, except Kotlin and C#. They run on Linux and macOS for every change. On Windows, the map, Python and Node are tested.
 - These real projects were also run on a Mac: cJSON (C), tinyxml2 (C++), strsim (Rust), shlex (Go), a sorting program from TheAlgorithms (Java), node-semver (Node), tabulate (Python) and mustache (Ruby). None of their files changed. PHP hasn't been tried on a real project yet.
 - Kotlin and C# were only checked with small samples and a hand-made OpenTelemetry message.
 - For storage, SQLite and files were tested. There is also code to follow Postgres, MySQL, Redis and MongoDB, but it hasn't been tested against real servers.
@@ -128,7 +128,7 @@ How this was tested:
 - **Nothing leaves your computer,** and codemap doesn't change your project's files. The program you're watching can still write its own.
 - **Watched programs run slower,** so use the times to compare steps, not as exact speeds.
 - **It can't see** code running in the browser, server code that tools like Next.js rewrite, or Rust crates marked `no_std`.
-- **On Windows,** the map, Python and Node are meant to work directly. C, C++, Rust, Go and Java need [WSL](https://learn.microsoft.com/windows/wsl/install).
+- **On Windows,** the map, Python and Node work directly. The automated tests there check printed output, and nobody has tried the moving screens yet. C, C++, Rust, Go and Java need [WSL](https://learn.microsoft.com/windows/wsl/install).
 - A `?` on the map marks a best guess.
 
 ## Something broke?
