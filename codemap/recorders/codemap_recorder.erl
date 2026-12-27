@@ -25,7 +25,7 @@
 
 -record(s, {session, dir, root, skip, out, buffer = [], size = 0, said = #{}, lang = unknown,
             mods = #{}, fns = #{}, count = 0, next = 0, window = 0, used = #{}, missed = #{}, events = #{},
-            cold = #{}, pids = #{}, waiting = #{}, guard, offset, parents = #{}, ending = [], ahead = #{}, seen = #{}, deaf, script = false}).
+            cold = #{}, pids = #{}, waiting = #{}, guard, offset, parents = #{}, ending = [], ahead = #{}, seen = #{}, deaf, script = false, paused = false}).
 %% A process of yours. stack: [{Mfa, FnNumber, Call | null, Caller, has its own ending | tail, Message call | none}]
 -record(p, {stack = [], by = none, group = none, open = none, quiet = 0}).
 
@@ -54,8 +54,9 @@ begin_(Starter, Dir) ->
     S = #s{session = Session, deaf = Deaf, dir = Dir, root = Root ++ "/", skip = ["deps", "_build" | Skip], guard = Guard,
            offset = erlang:time_offset(), window = erlang:monotonic_time(millisecond)},
     function_(S, on_load, first_look_()),
+    counting_(S, on_load, true),
     S0 = read_script_(S),
-    S1 = lists:foldl(fun({M, _}, A) -> case yours_(M, A) of false -> A; Rel -> follow_(M, learn_(M, Rel, A)) end end, S0, code:all_loaded()),
+    S1 = lists:foldl(fun({M, _}, A) -> case yours_(M, A) of false -> A; Rel -> counting_(A, {M, '_', '_'}, true), follow_(M, learn_(M, Rel, A)) end end, S0, code:all_loaded()),
     sends_(S1),
     processes_(S1, true),
     Starter ! {self(), ready_},
@@ -65,7 +66,9 @@ begin_(Starter, Dir) ->
 %% Every module that's loaded is heard at first, so none of yours is missed. This turns off the ones that aren't yours,
 %% in a process of its own because the machine takes its time over each.
 stop_listening_(S) ->
-    receive {not_yours_, M} -> catch function_(S, {M, '_', '_'}, false), stop_listening_(S) end.
+    receive {not_yours_, M} ->
+        catch erts_internal:trace_pattern(S#s.session, {M, '_', '_'}, false, [local, call_count]),     % both in one go
+        stop_listening_(S) end.
 
 %% ── the machine's tracing, in a session of our own: your program's own tracing goes on as if we weren't there ──
 %% These are what the module `trace` calls. Your project can have a module with that name, and then loading Erlang's would
@@ -129,6 +132,7 @@ wait_(_) -> 0.
 quietly_(M, S) ->
     try heard_(M, S) of
         S1 when S1#s.size > 60000 -> flush_(S1);
+        S1 when map_size(S1#s.said) =/= map_size(S#s.said) -> flush_(S1);     % the program can stop at any moment
         S1 -> S1
     catch _:_ -> S
     end.
@@ -146,7 +150,7 @@ heard_(M, S = #s{next = N}) when is_tuple(M), element(1, M) =:= trace_ts ->
         _ -> S1
     end;
 heard_({trace_delivered, all, _}, S) ->
-    S1 = flush_(write_("[\"bye\"]", count_cold_(report_(S)))),
+    S1 = flush_(write_("[\"bye\"]", count_cold_(report_(unheard_(all_met_(S)))))),
     [From ! Ref || {From, Ref} <- S1#s.ending],
     S1#s{ending = []};
 heard_(_, S) -> S.
@@ -195,16 +199,40 @@ pause_(S) ->                          % stop, throw away what's waiting, count t
     processes_(S, false),
     Busy = drop_(#{}, S),
     S1 = maps:fold(fun(Mfa, N, A) ->
-        A1 = case A#s.fns of
-            #{Mfa := {_, _, How}} when How =/= helper_ ->
-                {Id, A0} = number_(Mfa, A), A0#s{missed = more_({maps:get(Mfa, A0#s.parents, -1), Id}, N, A0#s.missed)};
-            _ -> A
+        A1 = case worth_it_(Mfa, A) of
+            true -> {Id, A0} = number_(Mfa, A), A0#s{missed = more_({maps:get(Mfa, A0#s.parents, -1), Id}, N, A0#s.missed)};
+            false -> A
         end,
         if N > 200 -> cool_(Mfa, A1); true -> A1 end
-    end, S, Busy),
+    end, lists:foldl(fun meet_/2, S#s{paused = true}, lists:usort([M || {M, _, _} <- maps:keys(Busy)])), Busy),
+    S2 = flush_(report_(unheard_(S1))),
     S#s.guard ! carry_on_,
-    processes_(S1, true),
-    S1#s{pids = maps:map(fun(_, P) -> P#p{stack = [], open = none} end, S1#s.pids), waiting = #{}}.
+    processes_(S2, true),
+    S2#s{pids = maps:map(fun(_, P) -> P#p{stack = [], open = none} end, S2#s.pids), waiting = #{}}.
+
+meet_(M, S) when is_map_key(M, S#s.mods) -> S;
+meet_(M, S) ->
+    case yours_(M, S) of
+        false -> S#s.deaf ! {not_yours_, M}, S#s{mods = (S#s.mods)#{M => false}};
+        Rel -> follow_(M, learn_(M, Rel, S))
+    end.
+
+%% The machine itself counts the calls of your functions, also while everything is paused. So if one ran only then, we
+%% still know that it did.
+all_met_(S = #s{paused = false}) -> S;
+all_met_(S) -> lists:foldl(fun({M, _}, A) -> meet_(M, A) end, S, code:all_loaded()).
+unheard_(S = #s{paused = false}) -> S;
+unheard_(S) ->
+    lists:foldl(fun(Mfa, A) ->
+        case not is_map_key(Mfa, A#s.said) andalso worth_it_(Mfa, A) andalso counted_(A, Mfa) of
+            N when is_integer(N), N > 0 -> {Id, A1} = number_(Mfa, A), A1#s{missed = more_({-1, Id}, N, A1#s.missed)};
+            _ -> A
+        end
+    end, S, [{M, F, A} || {M, Rel} <- maps:to_list(S#s.mods), Rel =/= false, {F, A} <- functions_(M)]).
+functions_(M) -> try erlang:get_module_info(M, functions) catch _:_ -> [] end.
+worth_it_(Mfa = {M, F, _}, S) ->
+    maps:get(M, S#s.mods, false) =/= false andalso not hidden_(F) andalso
+        case S#s.fns of #{Mfa := {_, _, helper_}} -> false; _ -> true end.
 
 drop_(Busy, S) ->
     receive
@@ -217,11 +245,10 @@ more_(K, N, Map) -> Map#{K => maps:get(K, Map, 0) + N}.
 
 cool_(Mfa, S = #s{cold = Cold}) when is_map_key(Mfa, Cold) -> S;
 cool_(Mfa, S = #s{cold = Cold}) ->
-    case S#s.fns of
-        #{Mfa := {_, _, helper_}} -> function_(S, Mfa, false), S;
-        #{Mfa := _} -> counting_(S, Mfa, true), function_(S, Mfa, false),
-                       S#s{cold = Cold#{Mfa => {0, maps:get(Mfa, S#s.parents, -1)}}};
-        _ -> function_(S, Mfa, false), S
+    function_(S, Mfa, false),
+    case worth_it_(Mfa, S) of
+        true -> counting_(S, Mfa, true), S#s{cold = Cold#{Mfa => {0, maps:get(Mfa, S#s.parents, -1)}}};
+        false -> S
     end.
 
 tick_(S = #s{window = W}) ->
@@ -229,7 +256,7 @@ tick_(S = #s{window = W}) ->
         Now when Now - W >= 100 ->
             Hot = [Mfa || {Mfa, N} <- maps:to_list(S#s.events), N > ?BUSY],
             S1 = lists:foldl(fun cool_/2, count_cold_(report_(S)), Hot),
-            S1#s{window = Now, used = #{}, events = #{}, waiting = fresh_(S1#s.waiting, Now)};
+            (flush_(S1))#s{window = Now, used = #{}, events = #{}, waiting = fresh_(S1#s.waiting, Now)};
         _ -> S
     end.
 
@@ -349,7 +376,7 @@ read_all_([File | Rest], Us) ->
 ask_(Mfa = {_, _, A}, S) ->
     case S#s.fns of
         #{Mfa := {_, _, How}} -> function_(S, Mfa, spec_(How, A));
-        _ -> ok
+        _ -> function_(S, Mfa, spec_(no_ending_, A))
     end.
 
 hidden_(F) ->                         % made by the compiler, not written by you
@@ -569,7 +596,7 @@ event_({trace_ts, Pid, call, Mfa = {M, _, _}, Extra, T}, S) ->
         #{M := _} -> called_now_(Pid, Mfa, Extra, T, S);
         _ ->
             case yours_(M, S) of
-                false -> S#s.deaf ! {not_yours_, M}, S#s{mods = (S#s.mods)#{M => false}};
+                false -> meet_(M, S);
                 Rel -> follow_(M, flush_(called_now_(Pid, Mfa, Extra, T, learn_(M, Rel, S))))
             end
     end;

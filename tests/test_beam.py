@@ -494,8 +494,43 @@ class ElixirLive(ProjectTest):
         self.assertEqual(3, alone[2], alone[1])
         self.assertNotIn("TOUCHED", alone[0])
         self.assertNotIn("hunter", str(notes))
-        seen = {n[4] for n in notes if n[0] == "fn"}
-        self.assertLessEqual({"Nosy.pass()", "Nosy.take()", "Nosy.deep()", "Nosy.server()", "Nosy.spin()"}, seen)
+        self.assertIn("hello", {n[0] for n in notes})
+        # What was recorded is for the next test. System.halt() stops the machine that very moment, and what we hadn't got
+        # round to by then is gone. Waiting for us would change what the program does.
+
+    @live
+    @needs("elixir")
+    def test_every_function_is_seen_in_a_flood(self):
+        # The same program, but one that ends the usual way. Calls that come too fast are counted, and not exactly, but a
+        # function that was called at all has to be there. So do those called only while we were catching up.
+        end = "System.halt(3)"
+        self.assertEqual(1, self.NOSY.count(end))
+        self.write("nosy.exs", self.NOSY.replace(end, "exit({:shutdown, 3})"))
+        self.write("gaps.exs", """
+            defmodule Gaps do
+              def flood(0), do: :ok
+              def flood(n), do: flood(n - 1)
+              for i <- 1..300, do: def(unquote(:"once#{i}")(), do: unquote(i))
+            end
+            sum = for i <- 1..300, reduce: 0 do
+              sum -> Gaps.flood(3000); sum + apply(Gaps, :"once#{i}", [])
+            end
+            IO.inspect(sum)
+            """)  # fmt: skip
+        before = self.everything()
+        nosy = {
+            "Nosy.%s()" % name for name in "pass take deep tail first second third throws look server spin held".split()
+        }
+        gaps = {"Gaps.flood()"} | {"Gaps.once%d()" % (i + 1) for i in range(300)}
+        for name, code, wanted in (("nosy.exs", 3, nosy), ("gaps.exs", 0, gaps)):
+            alone, watched, notes = self.alone_and_watched("elixir", name)
+            self.assertEqual(alone, watched)
+            self.assertEqual(code, alone[2], alone[1])
+            self.assertNotIn("hunter", str(notes))
+            self.assertEqual(set(), wanted - {n[4] for n in notes if n[0] == "fn"})
+            called = {n[3] for n in notes if n[0] == "step"} | {n[2] for n in notes if n[0] == "count"}
+            self.assertEqual(set(), wanted - {n[4] for n in notes if n[0] == "fn" and n[1] in called})
+        self.assertEqual(before, self.everything())
 
     @live
     @needs("elixir")
