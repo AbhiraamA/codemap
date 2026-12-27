@@ -7,6 +7,7 @@ python -m tests.browser.compare form 15            a form that leaves the page: 
 
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -65,6 +66,12 @@ class Run:
             return re.sub(r"\x1b\[[0-9;]*m", "", fh.read())
 
 
+def fresh():
+    """Vite keeps a cache next to the packages. With codemap it starts without one, so it has to without codemap as well.
+    Runs share that folder, so never do two comparisons at once in the same checkout."""
+    shutil.rmtree(os.path.join(t.PACKAGES, ".vite"), True)
+
+
 def turns(rounds):
     for i in range(rounds):
         yield from ((i, True), (i, False)) if i % 2 else ((i, False), (i, True))
@@ -76,6 +83,7 @@ def hot(which, rounds):
     for i, codemap in turns(rounds):
         test = t.HotReload("test_react")
         test.setUp()
+        fresh()
         try:
             for name, text in files.items():
                 test.write(name, text)
@@ -121,6 +129,7 @@ def blank(which, rounds):
     for i, codemap in turns(rounds):
         test = t.HotReload("test_react")
         test.setUp()
+        fresh()
         try:
             for name, text in files.items():
                 test.write(name, text)
@@ -153,6 +162,60 @@ def blank(which, rounds):
             test.doCleanups()
     for codemap, n in sorted(total.items()):
         print("RESULT blank %-7s %-7s %d series: served empty %d, page blank %d" % (which, "codemap" if codemap else "plain", *n))  # fmt: skip
+
+
+SERIES = ((0, 0), (8, 0), (8, 0.02), (30, 0.01), (6, 0.08), (3, 0.2))
+
+
+NOTES = """
+    window.notes = [];
+    const note = (...a) => window.notes.push(Math.round(performance.now()) + ' ' + a.map(String).join(' ').slice(0, 300));
+    for (const k of ['debug', 'log', 'warn', 'error']) { const real = console[k]; console[k] = (...a) => { note(k, ...a); real.apply(console, a); }; }
+    addEventListener('error', (e) => note('ERROR', e.message));
+    addEventListener('unhandledrejection', (e) => note('REJECTED', e.reason));
+"""
+
+
+def fair(which, rounds):
+    """Exactly what the hot reload tests do, with a new server and page each time."""
+    files, app = {"react": (t.REACT, "App.tsx"), "vue": (t.VUE, "App.vue"), "svelte": (t.SVELTE, "App.svelte")}[which]
+    total = {}
+    for i, codemap in turns(rounds):
+        test = t.HotReload("test_react")
+        test.setUp()
+        fresh()
+        try:
+            for name, text in files.items():
+                test.write(name, text)
+            path = os.path.join(test.dir, "src", app)
+            with open(path, encoding="utf-8") as fh:
+                original = fh.read()
+            with Run(test, codemap, [*t.VITE, "--port"], API_PORT="9") as run:
+                b = run.browser
+                b.go(run.url)
+                assert b.until("!!document.querySelector('#add')")
+                b.run(NOTES)
+                version = 1
+                for nr, (edits, gap) in enumerate(SERIES):
+                    for last in [False] * edits + [True]:
+                        time.sleep(0.1 if last else 0)
+                        version += 1
+                        with open(path, "w", encoding="utf-8") as fh:
+                            fh.write(original.replace("Orders v1", "Orders v%d" % version))
+                        time.sleep(gap)
+                    came = b.reads("#title", "Orders v%d" % version, seconds=6)
+                    n = total.setdefault((codemap, nr), [0, 0])
+                    n[0] += 1
+                    n[1] += not came
+                    if not came:
+                        served = re.search(r"Orders v(\d+)", run.get("src/" + app))
+                        print("  round %d %s series %d: page shows %r, server serves v%s, file has v%d" % (i, "codemap" if codemap else "plain", nr, b.text("#title"), served and served.group(1), version), flush=True)  # fmt: skip
+                        print("    " + "\n    ".join(b.run("return window.notes.slice(-12)")), flush=True)
+                        print("    asked for: " + ", ".join(b.run("return performance.getEntriesByType('resource').filter(e => /App\\./.test(e.name)).slice(-6).map(e => e.name.split('?')[1] + ' ' + Math.round(e.startTime) + '-' + Math.round(e.responseEnd))")), flush=True)  # fmt: skip
+        finally:
+            test.doCleanups()
+    for (codemap, nr), n in sorted(total.items()):
+        print("RESULT fair %-7s %-7s series %d: %d of %d missed" % (which, "codemap" if codemap else "plain", nr, n[1], n[0]))  # fmt: skip
 
 
 READY = "(() => { const e = document.querySelector('#add'); return !!e && Object.keys(e).some(k => k.startsWith('__reactProps')); })()"
@@ -223,4 +286,4 @@ if __name__ == "__main__":
     signal.signal(signal.SIGINT, signal.default_int_handler)
     what, *rest = sys.argv[1:]
     print(t.WANTED, sys.platform)
-    {"hot": hot, "blank": blank, "next": nextjs, "form": form}[what](*rest[:-1], int(rest[-1]))
+    {"hot": hot, "fair": fair, "blank": blank, "next": nextjs, "form": form}[what](*rest[:-1], int(rest[-1]))

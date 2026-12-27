@@ -8,9 +8,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-latest, browser: firefox, what: form 60}
-          - {os: ubuntu-latest, browser: chrome, what: form 60}
-          - {os: macos-latest, browser: safari, what: form 40}
+          - {os: ubuntu-latest, browser: chrome, what: fair react 30, n: 0}
+          - {os: ubuntu-latest, browser: chrome, what: fair react 30, n: 1}
+          - {os: ubuntu-latest, browser: chrome, what: fair react 30, n: 2}
+          - {os: ubuntu-latest, browser: chrome, what: fair react 30, n: 3}
+          - {os: ubuntu-latest, browser: chrome, what: fair react 30, n: 4}
+          - {os: ubuntu-latest, browser: chrome, what: fair react 30, n: 5}
+          - {os: macos-latest, browser: chrome, what: fair react 30}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
