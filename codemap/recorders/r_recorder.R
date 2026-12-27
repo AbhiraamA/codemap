@@ -16,7 +16,9 @@ if (nzchar(Sys.getenv("CODEMAP_LIVE")) && is.null(get0(".codemap_enter", baseenv
   NOTHING <- new.env(FALSE, emptyenv())
   FUNCTION <- get("function", baseenv())
   assign("function", FUNCTION)             # ours are made the ordinary way
-  MISSING <- get("missing", baseenv())
+  # Your code can give any name a meaning of its own, even `{` or `::`. Where it could matter we use R's own functions
+  # themselves, and not their names.
+  MISSING <- get("missing", baseenv()); SUBSTITUTE <- get("substitute", baseenv())
   read <- parse
   AS_CODE <- deparse                      # before it learns to hide what we add
   QUOTES <- c("quote", "bquote", "substitute", "expression", "~", "expr", "exprs", "quo", "quos", "enquo", "enexpr")
@@ -27,6 +29,8 @@ if (nzchar(Sys.getenv("CODEMAP_LIVE")) && is.null(get0(".codemap_enter", baseenv
   used <- new.env(); missed <- new.env(); told <- new.env()
   window <- 0; slow <- 0; count <- 0L; pid <- -1L; path <- ""
   known <- NULL; quick <- new.env(); own <- new.env(); about <- list(); before <- list()
+  gone <- FALSE; busy <- FALSE                           # R can run your code in the middle of ours: a finalizer, say. Then we stay out of it
+  redefined <- c(`{` = FALSE, on.exit = FALSE, `function` = FALSE, .Internal = FALSE)
 
   # Our own errors end here. All but one: a time limit your program set can run out while we're busy, and R says so
   # by raising an error in whatever is running. That one is passed on.
@@ -94,7 +98,10 @@ if (nzchar(Sys.getenv("CODEMAP_LIVE")) && is.null(get0(".codemap_enter", baseenv
       a <- late[[key]]
       out("\"count\"", tell(a[1L]), tell(a[2L]), a[3L])
     }
-    s <- safely(as.numeric(readLines(file.path(DIR, "speed"), warn = FALSE)[1L]), 0)
+    # Look first: even a warning that nobody sees makes R itself use `::`, and that could be yours.
+    if (!dir.exists(DIR)) { gone <<- TRUE; stop("codemap has finished") }
+    speed <- file.path(DIR, "speed")
+    s <- if (file.exists(speed)) safely(as.numeric(readLines(speed, warn = FALSE)[1L]), 0) else 0
     slow <<- if (length(s) == 1L && !is.na(s)) s else 0
   }
 
@@ -200,7 +207,7 @@ if (nzchar(Sys.getenv("CODEMAP_LIVE")) && is.null(get0(".codemap_enter", baseenv
     for (name in names) {
       if (length(said) >= 6L) break
       if (name == "...") {
-        dots <- eval(quote(substitute(list(...))), env)
+        dots <- eval(as.call(list(SUBSTITUTE, quote(list(...)))), env)
         for (i in seq_along(dots)[-1L]) {
           if (length(said) >= 6L) break
           nm <- if (is.null(names(dots))) "" else names(dots)[[i]]
@@ -284,6 +291,8 @@ if (nzchar(Sys.getenv("CODEMAP_LIVE")) && is.null(get0(".codemap_enter", baseenv
   }
 
   enter <- function(id) {
+    if (busy || gone) return(invisible())
+    busy <<- TRUE; on.exit(busy <<- FALSE)
     n <- sys.parent(); env <- parent.frame()
     safely(entered(id, n, env), NULL)
     pass_on(n)
@@ -291,7 +300,9 @@ if (nzchar(Sys.getenv("CODEMAP_LIVE")) && is.null(get0(".codemap_enter", baseenv
   }
 
   leave <- function(id) {
+    if (busy || gone) return(invisible())
     value <- returnValue(NOTHING)
+    busy <<- TRUE; on.exit(busy <<- FALSE)
     n <- sys.parent(); env <- parent.frame()
     safely(left(id, n, env, value), NULL)
     pass_on(n)
@@ -313,11 +324,27 @@ if (nzchar(Sys.getenv("CODEMAP_LIVE")) && is.null(get0(".codemap_enter", baseenv
     }
     for (f in found) safely({
       if (file.size(f) < 1e6) {
+        lines <- readLines(f, warn = FALSE)
+        for (name in names(redefined)) if (any(grepl(DEFINES[[name]], lines, perl = TRUE, useBytes = TRUE))) redefined[[name]] <<- TRUE
         source <- read(f, keep.source = TRUE, encoding = "UTF-8")
         refs <- attr(source, "srcref")
         for (i in seq_along(source)) walk(source[[i]], substring(f, nchar(ROOT) + 1L), refs[[i]][[1L]], if (tolower(basename(f)) == "server.r") "server" else "", "")
       }
     }, NULL)
+  }
+
+  # Signs that a project has its own `{`, on.exit or `function`. `{` is taken for redefined if its name is written down
+  # at all: then it costs speed in loops, as R's compiler doesn't look inside, and nothing else.
+  DEFINES <- c(.Internal = "[\"'`]\\.Internal\\\\?[\"'`]|\\.Internal\\s*(<-|<<-|=(?!=))|->>?\\s*\\.Internal",
+               `{` = "[\"'`]\\{\\\\?[\"'`]",
+               on.exit = "(^|[^.\\w])on\\.exit[\"'`\\\\]*\\s*(<-|<<-|=(?!=)|,|\\)\\s*$)|->>?\\s*[\"'`]?on\\.exit",
+               `function` = "[\"'`]function[\"'`\\\\]*\\s*(<-|<<-|=(?!=))|->>?\\s*[\"'`]function|(assign|makeActiveBinding|delayedAssign)\\s*\\(\\s*[\"'`]function")
+  standard <- function(name, env) {       # is this R's own, seen from there? Without working out anyone's promise
+    while (!identical(env, emptyenv()) && !identical(env, .AutoloadEnv) && !identical(env, baseenv()) && !identical(env, .BaseNamespaceEnv)) {
+      if (exists(name, envir = env, inherits = FALSE)) return(FALSE)
+      env <- parent.env(env)
+    }
+    TRUE
   }
 
   plainly <- function(e) paste(AS_CODE(e, width.cutoff = 500L, backtick = TRUE, control = c("keepNA", "keepInteger")), collapse = "\n")
@@ -348,6 +375,7 @@ if (nzchar(Sys.getenv("CODEMAP_LIVE")) && is.null(get0(".codemap_enter", baseenv
     head <- head_of(e)
     if (head %in% QUOTES) return()
     if (head == "function") {
+      for (it in intersect(names(e[[2L]]), names(redefined))) redefined[[it]] <<- TRUE
       if (nzchar(name)) {
         own[[name]] <<- TRUE
         register(e, file, line, paste0(if (nzchar(cls)) paste0(cls, "."), name, "()"), names(e[[2L]]))
@@ -388,6 +416,7 @@ if (nzchar(Sys.getenv("CODEMAP_LIVE")) && is.null(get0(".codemap_enter", baseenv
   head_of2 <- function(e) if (is.call(e)) head_of(e) else ""
 
   find <- function(e) {
+    if (redefined[[".Internal"]]) return(NULL)
     if (is.null(quick[[rough(e)]])) return(NULL)
     ids <- known[[plainly(e)]]
     if (is.null(ids)) return(NULL)
@@ -405,20 +434,25 @@ if (nzchar(Sys.getenv("CODEMAP_LIVE")) && is.null(get0(".codemap_enter", baseenv
   # -- adding the two steps --
   # They look us up by name and do nothing if we aren't there, in case your program saves a function and loads
   # it again some other day. Plain code only, as other tools walk through function bodies too.
-  LOOK_UP <- quote(base::get0(which, base::baseenv(), "function", FALSE, base::invisible))
-  step <- function(which, id) {
-    LOOK_UP[[2L]] <- which
-    as.call(list(LOOK_UP, id))
-  }
-  is_step <- function(e) is.call(e) && length(e) == 2L && is.call(e[[1L]]) && length(e[[1L]]) == 6L && identical(e[[1L]][[2L]], ".codemap_enter")
+  # What .Internal() is given isn't looked up where your code is, so all of this rests on a single name.
+  # If a project has a .Internal of its own, nothing is added to it: it runs as always, and we don't see it.
+  internally <- function(call) as.call(list(quote(.Internal), call))
+  from_base <- function(name, otherwise = NULL, kind = "function", env = from_base("base", NULL, "environment", internally(quote(getNamespaceRegistry()))))
+    internally(as.call(list(quote(get0), name, env, kind, FALSE, otherwise)))
+  step <- function(which, id) as.call(list(from_base(which, from_base("invisible")), id))
+  is_from <- function(e, name)
+    is.call(e) && length(e) == 2L && identical(e[[1L]], quote(.Internal)) &&
+      is.call(e[[2L]]) && length(e[[2L]]) == 6L && identical(e[[2L]][[2L]], name)
+  is_step <- function(e, which = ".codemap_enter") is.call(e) && length(e) == 2L && is_from(e[[1L]], which)
 
   uses <- function(body, names) any(names %in% all.names(body))
 
   with_steps <- function(body, id) {
     first <- list(step(".codemap_enter", id))
-    if (!uses(body, c("Tailcall", "Exec"))) first <- c(first, as.call(list(quote(base::on.exit), step(".codemap_leave", id))))
+    if (!uses(body, c("Tailcall", "Exec"))) first <- c(first, as.call(list(from_base("on.exit"), step(".codemap_leave", id))))
+    if (redefined[["{"]]) return(as.call(c(from_base("{"), first, if (is.null(body)) list(NULL) else body)))
     if (is.call(body) && identical(body[[1L]], quote(`{`))) {
-      rest <- as.list(body)[-1L]
+      rest <- as.vector(body, "list")[-1L]
       new <- as.call(c(quote(`{`), first, if (length(rest)) rest else list(NULL)))
       marks <- attributes(body)
       if (!is.null(marks$srcref)) marks$srcref <- marks$srcref[c(1L, rep(1L, length(first)), seq_along(marks$srcref)[-1L], if (!length(rest)) 1L)]
@@ -435,6 +469,8 @@ if (nzchar(Sys.getenv("CODEMAP_LIVE")) && is.null(get0(".codemap_enter", baseenv
       if (is.call(e[[3L]]) && length(e[[3L]]) > 1L && is_step(e[[3L]][[2L]])) return(e)
       id <- find(e)
       body <- e[[3L]]
+      # R only sees a tail call as one if it's in a block that is written as `{`, so then there's no room for our steps
+      if (redefined[["{"]] && uses(body, c("Tailcall", "Exec"))) id <- NULL
       if (is.call(body)) {
         first <- body
         while (is.call(first) && identical(first[[1L]], quote(`{`)) && length(first) == 2L) first <- first[[2L]]
@@ -464,7 +500,7 @@ if (nzchar(Sys.getenv("CODEMAP_LIVE")) && is.null(get0(".codemap_enter", baseenv
       }
     }
     for (i in seq_along(e)) if (is.call(e[[i]])) e[[i]] <- change(e[[i]], id)
-    if (head == "on.exit" && !is.null(id)) {   # on.exit(x) throws away what was there before, our note too
+    if (head == "on.exit" && !is.null(id) && !(redefined[["on.exit"]] && is.symbol(e[[1L]]))) {   # on.exit(x) throws away what was there before, our note too
       given <- if (is.null(names(e))) rep("", length(e)) else names(e)
       rest <- given[-1L]
       add <- match("add", given, 0L)
@@ -472,8 +508,8 @@ if (nzchar(Sys.getenv("CODEMAP_LIVE")) && is.null(get0(".codemap_enter", baseenv
       if (!add || identical(e[[add]], FALSE)) {
         at <- match("expr", given, 0L)
         if (!at && any(rest == "")) at <- which(given == "")[2L]
-        if (at && !is.na(at)) e[[at]] <- as.call(list(quote(`{`), e[[at]], step(".codemap_leave", id)))
-        else e <- as.call(c(as.list(e), step(".codemap_leave", id)))
+        if (at && !is.na(at)) e[[at]] <- as.call(list(from_base("{"), e[[at]], step(".codemap_leave", id)))
+        else e <- as.call(c(as.vector(e, "list"), step(".codemap_leave", id)))
       }
     }
     e
@@ -482,8 +518,11 @@ if (nzchar(Sys.getenv("CODEMAP_LIVE")) && is.null(get0(".codemap_enter", baseenv
   ready <- function() if (is.null(known)) look()
 
   parsed <- function(all) {               # what parse() gives back, whoever asked for it
+    if (busy) return(all)
+    busy <<- TRUE; on.exit(busy <<- FALSE)
     all <- safely({
       ready()
+      if (redefined[["function"]]) return(all)     # yours might do anything with the code it's given
       for (i in seq_along(all)) if (is.call(all[[i]])) {
         new <- change(all[[i]])
         if (!identical(new, all[[i]])) all[[i]] <- new
@@ -496,11 +535,18 @@ if (nzchar(Sys.getenv("CODEMAP_LIVE")) && is.null(get0(".codemap_enter", baseenv
 
   make <- function(formals, body, srcref) {
     e <- sys.call(); env <- parent.frame()
-    new <- safely({
-      ready()
-      change(e)
-    }, e)
-    pass_on(0L)
+    new <- e
+    if (!busy) {
+      busy <<- TRUE; on.exit(busy <<- FALSE)
+      new <- safely({
+        ready()
+        now_own <- FALSE
+        for (name in c("{", "on.exit", ".Internal")) if (!redefined[[name]] && !standard(name, env)) redefined[[name]] <<- now_own <- TRUE
+        change(if (now_own) undo(e) else e)        # it may have been given its steps before we knew
+      }, e)
+      busy <<- FALSE
+      pass_on(0L)
+    }
     new[[1L]] <- FUNCTION
     eval(new, env)
   }
@@ -557,11 +603,12 @@ if (nzchar(Sys.getenv("CODEMAP_LIVE")) && is.null(get0(".codemap_enter", baseenv
     f
   }
   without_notes <- function(e) {
-    ours <- function(x) is.call(x) && length(x) == 2L && is.call(x[[1L]]) && length(x[[1L]]) == 6L && identical(x[[1L]][[2L]], ".codemap_leave")
+    ours <- function(x) is_step(x, ".codemap_leave")
     if (ours(e)) return(NULL)
-    if (!is.call(e) || !identical(e[[1L]], quote(`{`))) return(e)
-    all <- lapply(as.list(e)[-1L], without_notes)
-    kept <- all[!vapply(as.list(e)[-1L], ours, NA)]
+    if (!is.call(e) || !identical(e[[1L]], quote(`{`)) && !is_from(e[[1L]], "{")) return(e)
+    parts <- as.vector(e, "list")[-1L]
+    mine <- vapply(parts, ours, NA)
+    kept <- lapply(parts, without_notes)[!mine]
     if (length(kept) == 0L) NULL else if (length(kept) == 1L) kept[[1L]] else as.call(c(quote(`{`), kept))
   }
   around_parse <- function(f) {           # source() has its own way to call the parser
@@ -588,12 +635,19 @@ if (nzchar(Sys.getenv("CODEMAP_LIVE")) && is.null(get0(".codemap_enter", baseenv
     body(changed$sys.on.exit) <- as.call(list(quote(`{`), call("<-", quote(e), as_is(sys.on.exit)), as.call(list(without_notes, quote(e)))))
     changed$parse <- around("parse", function(e, asks) parsed(e))
     changed$source <- around_parse(source)
+    # R compiles a function when it has been used a little. For ours that has to be now: later on, methods of yours
+    # for as.list() or your own `:::` would be used for it.
+    if (Sys.getenv("R_ENABLE_JIT") != "0") {
+      us <- environment()
+      for (name in ls(us)) if (typeof(us[[name]]) == "closure" && !name %in% c("read", "AS_CODE", "as_is")) us[[name]] <- compiler::cmpfun(us[[name]])
+      changed <- lapply(changed, compiler::cmpfun)
+    }
     assign(".codemap_enter", enter, envir = baseenv())
     assign(".codemap_leave", leave, envir = baseenv())
     for (name in names(changed)) replace(name, changed[[name]])
     # Everyone's search() ends with "Autoloads" and then base R. This is found first, and isn't in anyone's way.
     assign("function", make, envir = .AutoloadEnv)
-    reg.finalizer(environment(), function(e) safely(if (pid == Sys.getpid()) { tick(now()); out("\"bye\"") }, NULL), onexit = TRUE)
+    reg.finalizer(environment(), function(e) safely(if (!gone && pid == Sys.getpid()) { tick(now()); out("\"bye\"") }, NULL), onexit = TRUE)
   }, error = function(e) NULL)
-})
+}, new.env(TRUE, baseenv()))              # right on top of base R, where nothing you define can get in between
 if (nzchar(Sys.getenv("CODEMAP_R_TESTS"))) source(Sys.getenv("CODEMAP_R_TESTS"))

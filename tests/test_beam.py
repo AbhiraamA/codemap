@@ -314,6 +314,49 @@ class Erlang(ProjectTest):
         self.assertNotIn("hunter", str(notes))
 
     @live
+    def test_your_modules_can_have_the_names_of_erlangs(self):
+        # OTP has these too. If we loaded its own first, yours would be kept out.
+        self.write("own/trace.erl", """
+            -module(trace).
+            -export([log/1, process/4, function/4, session_create/3]).
+            log(X) -> io:format("my own trace: ~p~n", [X]).
+            process(_, _, _, _) -> io:format("process was called~n").
+            function(_, _, _, _) -> io:format("function was called~n").
+            session_create(_, _, _) -> io:format("session_create was called~n").
+            """)  # fmt: skip
+        self.write("own/filelib.erl", """
+            -module(filelib).
+            -export([mine/0, wildcard/1]).
+            mine() -> io:format("my own filelib~n").
+            wildcard(_) -> io:format("wildcard was called~n"), [].
+            """)  # fmt: skip
+        self.write("own/late.erl", """
+            -module(late).
+            -export([main/0]).
+            main() -> code:add_patha(os:getenv("MORE")), trace:log(one(1.5)), filelib:mine(),
+                io:format("~p~n", [lists:sort([M || {M, _} <- code:all_loaded(), M =/= codemap_recorder])]), halt(3).
+            one(X) -> X + 1.
+            """)  # fmt: skip
+        built, more = os.path.join(self.cache, "built"), os.path.join(self.cache, "more")
+        for folder, names in ((built, ["late"]), (more, ["trace", "filelib"])):
+            os.mkdir(folder)
+            files = [os.path.join(self.dir, "own", n + ".erl") for n in names]
+            subprocess.run(["erlc", "+debug_info", "-o", folder, *files], check=True, timeout=120, cwd=self.cache)
+        before = self.everything()
+        os.environ["MORE"] = more
+        self.addCleanup(os.environ.pop, "MORE", None)
+        for first in ([], ["-pa", more]):  # added when it's already running, as Mix does, or there from the start
+            alone, watched, notes = self.alone_and_watched(
+                "erl", "-noshell", *first, "-pa", built, "-s", "late", "main"
+            )
+            self.assertEqual(alone, watched)
+            self.assertEqual(3, alone[2], alone[0])
+            self.assertIn("my own trace: 2.5", alone[0])
+            seen = {n[4] for n in notes if n[0] == "fn"}
+            self.assertLessEqual({"late.one()", "trace.log()", "filelib.mine()"}, seen)
+        self.assertEqual(before, self.everything())
+
+    @live
     @needs("rebar3")
     def test_rebar3(self):
         before = self.everything()

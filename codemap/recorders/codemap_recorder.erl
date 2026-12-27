@@ -46,7 +46,7 @@ start_() ->
 
 begin_(Starter, Dir) ->
     register(?MODULE, self()),
-    Session = trace:session_create(?MODULE, self(), []),
+    Session = erts_internal:trace_session_create(?MODULE, self(), []),
     Skip = comma_(os:getenv("CODEMAP_SKIP", ""), ""),
     Root = lists:reverse(slash_(lists:reverse(os:getenv("CODEMAP_ROOT", "")))),
     Guard = guard_(self(), Session),
@@ -68,12 +68,14 @@ stop_listening_(S) ->
     receive {not_yours_, M} -> catch function_(S, {M, '_', '_'}, false), stop_listening_(S) end.
 
 %% ── the machine's tracing, in a session of our own: your program's own tracing goes on as if we weren't there ──
-function_(#s{session = T}, Mfa, Ms) -> trace:function(T, Mfa, Ms, [local]).
-counting_(#s{session = T}, Mfa, On) -> trace:function(T, Mfa, On, [call_count]).
-counted_(#s{session = T}, Mfa) -> case trace:info(T, Mfa, call_count) of {call_count, N} when is_integer(N) -> N; _ -> 0 end.
-processes_(#s{session = T}, On) -> trace:process(T, all, On, ?FLAGS).
-listen_(#s{session = T}, Pid) -> catch trace:process(T, Pid, true, [send, monotonic_timestamp]).
-mute_(#s{session = T}, Pid) -> catch trace:process(T, Pid, false, [send]).
+%% These are what the module `trace` calls. Your project can have a module with that name, and then loading Erlang's would
+%% keep yours out. So we only use modules that every Erlang program has loaded before yours start.
+function_(#s{session = T}, Mfa, Ms) -> erts_internal:trace_pattern(T, Mfa, Ms, [local]).
+counting_(#s{session = T}, Mfa, On) -> erts_internal:trace_pattern(T, Mfa, On, [call_count]).
+counted_(#s{session = T}, Mfa) -> case erts_internal:trace_info(T, Mfa, call_count) of {call_count, N} when is_integer(N) -> N; _ -> 0 end.
+processes_(#s{session = T}, On) -> erts_internal:trace(T, processes, On, ?FLAGS).
+listen_(#s{session = T}, Pid) -> catch erts_internal:trace(T, Pid, true, [send, monotonic_timestamp]).
+mute_(#s{session = T}, Pid) -> catch erts_internal:trace(T, Pid, false, [send]).
 
 %% Which messages between processes we want to hear about. Printing, loading code and answers aren't among them.
 sends_(S) ->
@@ -82,7 +84,7 @@ sends_(S) ->
     Answer = {['_', '$1'], [{is_tuple, '$1'}, {'>', {tuple_size, '$1'}, 0},
               {'orelse', {is_reference, {element, 1, '$1'}}, {is_list, {element, 1, '$1'}}, {is_pid, {element, 1, '$1'}}}], [{message, false}]},
     Ms = Skip ++ [Answer, {'_', [], []}],
-    trace:send(S#s.session, Ms, []).
+    erts_internal:trace_pattern(S#s.session, send, Ms, []).
 
 %% ── what to ask for about each call ──
 %% The arguments are copied to us, so big ones aren't asked for.
@@ -151,7 +153,7 @@ heard_(_, S) -> S.
 
 asked_(paused_, _, S) -> pause_(S);
 asked_(finish, To, S) ->               % first wait for whatever the machine still has for us
-    trace:delivered(S#s.session, all),
+    erlang:trace_delivered(all),
     S#s{ending = [To | S#s.ending]};
 asked_(exit_hook_, N, S) ->            % Elixir runs these last of all when it's told to stop, and we'd miss the end otherwise
     case ets:whereis(elixir_config) of
@@ -333,7 +335,7 @@ neighbours_(M, S = #s{seen = Seen}) ->
                 #{Dir := _} -> S;
                 _ ->
                     Us = self(),
-                    spawn_opt(fun() -> read_all_(filelib:wildcard(filename:join(Dir, "*.beam")), Us) end,
+                    spawn_opt(fun() -> {ok, All} = prim_file:list_dir(Dir), read_all_([filename:join(Dir, F) || F <- lists:sort(All), lists:suffix(".beam", F)], Us) end,
                               [{priority, low}, {max_heap_size, #{size => ?MEMORY, kill => true, error_logger => false}}]),
                     S#s{seen = Seen#{Dir => 1}}
             end;
@@ -527,7 +529,7 @@ modules_(_, _) -> [].
 %% A script can be over in a moment, so what it contains is worth knowing before it starts.
 read_script_(S) ->
     Us = self(),
-    case [A || A <- lists:sublist(init:get_plain_arguments(), 6), lists:member(filename:extension(A), [".exs", ".ex", ".escript", ".erl"])] of
+    case [A || A <- lists:sublist(init:get_plain_arguments(), 6), lists:member(filename:extension(A), [".exs", ".ex", ".escript"])] of
         [Path | _] ->
             spawn(fun() -> try [Us ! {codemap_, ahead_, X} || X <- in_source_(Path)] catch _:_ -> ok end end),
             try relative_(filename:absname(Path), S) of
@@ -873,7 +875,7 @@ write_(Line, S = #s{buffer = B, size = N}) -> S#s{buffer = [B, Line, $\n], size 
 start_log_(S) ->
     Pid = os:getpid(),
     Name = filename:join(S#s.dir, Pid ++ "-" ++ integer_to_list(erlang:system_time(millisecond)) ++ ".log"),
-    {ok, Fd} = file:open(Name, [append, raw]),
+    {ok, Fd} = file:open(Name, [append, raw, binary]),
     file:change_mode(Name, 8#600),
     Lang = case code:where_is_file("elixir.beam") of non_existing -> "Erlang"; _ -> "Elixir" end,
     S#s{out = Fd, lang = Lang, buffer = [["[\"hello\",", Pid, ",0,\"", Lang, "\",", str_(command_()), "]\n"]], size = 1}.
@@ -890,7 +892,7 @@ command_() ->
 num_(N) -> integer_to_list(N).
 or_null_(null) -> "null";
 or_null_(N) -> num_(N).
-at_(T, #s{offset = O}) -> io_lib:format("~.6f", [(T + O) / erlang:convert_time_unit(1, second, native)]).
+at_(T, #s{offset = O}) -> float_to_list((T + O) / erlang:convert_time_unit(1, second, native), [{decimals, 6}]).
 
 str_(T) ->
     L = case unicode:characters_to_list(T) of X when is_list(X) -> X; _ -> "?" end,
@@ -898,8 +900,9 @@ str_(T) ->
 esc_($") -> "\\\"";
 esc_($\\) -> "\\\\";
 esc_(C) when C >= 32, C < 127 -> C;
-esc_(C) when C < 65536 -> io_lib:format("\\u~4.16.0b", [C]);
-esc_(C) -> D = C - 65536, io_lib:format("\\u~4.16.0b\\u~4.16.0b", [55296 + (D bsr 10), 56320 + (D band 1023)]).
+esc_(C) when C < 65536 -> hex_(C);
+esc_(C) -> D = C - 65536, [hex_(55296 + (D bsr 10)), hex_(56320 + (D band 1023))].
+hex_(N) -> ["\\u", tl(integer_to_list(65536 + N, 16))].
 
 %% ── describing a value: only its built-in shape is looked at, never Inspect or String.Chars ──
 given_(_, none, _) -> "";
@@ -945,7 +948,7 @@ brief_(V, _, #s{lang = L}) when is_atom(V) ->
     end;
 brief_(V, _, _) when is_integer(V), V > -1000000000000000000000, V < 1000000000000000000000 -> integer_to_list(V);
 brief_(V, _, _) when is_integer(V) -> "a very large number";
-brief_(V, _, _) when is_float(V) -> io_lib:format("~w", [V]);
+brief_(V, _, _) when is_float(V) -> float_to_list(V, [short]);
 brief_(V, _, _) when is_binary(V) ->
     Start = binary:part(V, 0, min(byte_size(V), 112)),
     case unicode:characters_to_list(Start) of
@@ -987,7 +990,7 @@ brief_(V = #{'__struct__' := N}, Deep, S) when is_atom(N) ->
 brief_(V, false, _) when is_map(V) -> [${, num_(map_size(V)), " keys}"];
 brief_(V, _, S) when is_map(V), map_size(V) < 1000 ->
     Some = lists:sublist(maps:to_list(V), 3),
-    [${, lists:join(", ", [[key_(K, S), ": ", named_(K, X, false, S)] || {K, X} <- Some]), [io_lib:format(", ~ts ~b keys", [[8230], map_size(V)]) || map_size(V) > 3], $}];
+    [${, lists:join(", ", [[key_(K, S), ": ", named_(K, X, false, S)] || {K, X} <- Some]), [[", ", 8230, $\s, num_(map_size(V)), " keys"] || map_size(V) > 3], $}];
 brief_(V, _, _) when is_map(V) -> [${, num_(map_size(V)), " keys}"];
 brief_(_, _, _) -> "?".
 

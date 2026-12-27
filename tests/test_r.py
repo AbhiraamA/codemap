@@ -184,6 +184,177 @@ class RCode(ProjectTest):
         given = [n[8] for n in notes if n[0] == "step" and n[1] == "calls"]
         self.assertLessEqual({'x=stop("forced")', "x=active", "x=late", "it=c(token = •••)"}, set(given))
 
+    # Programs that give R's own names a meaning of their own. What we add must not end up in theirs, and the recorder
+    # itself mustn't either. Most of these say so when they're called.
+    OWN_NAMES = {
+        "colons": r"""
+            `::` <- function(pkg, name) {
+              p <- as.character(substitute(pkg)); n <- as.character(substitute(name)); getExportedValue(p, n)
+            }
+            add <- function(a, b) a + b
+            cat(add(1, 2), stats::median(c(1, 5, 9)), "\n")
+            """,
+        "one_by_one": r"""
+            # defined in the global environment, one at a time, each telling the truth but counting
+            hits <- 0L; log <- character()
+            `::` <- function(pkg, name) { log <<- c(log, "::"); getExportedValue(as.character(substitute(pkg)), as.character(substitute(name))) }
+            get0 <- function(...) stop("my get0"); invisible <- function(x) stop("my invisible"); baseenv <- function() stop("my baseenv")
+            base <- 5; substitute2 <- substitute
+            add <- function(a, b, ...) { on.exit(log <<- c(log, "left")); a + b }
+            print(add(1, 2)); print(add(add(1, 1), 2, 3, zz = stop("never")))
+            one <- function(x) x
+            `(` <- function(x) { log <<- c(log, "("); x }
+            paren <- function(x) (x + 1) * 2
+            print(paren(3))
+            `if` <- function(a, b, c) { log <<- c(log, "if"); ifelse(a, b, c) }
+            cond <- function(x) if (x > 1) "big" else "small"
+            print(cond(3)); print(cond(0))
+            on.exit <- function(expr, add = FALSE) { log <<- c(log, paste("on.exit", deparse(substitute2(expr)), nargs())); .Primitive("invisible")(NULL) }
+            leaves <- function(x) { on.exit(cat("never shown\n")); on.exit(one(2), add = TRUE); x }
+            print(leaves(9))
+            print(sys.on.exit())
+            print(log); print(body(leaves)); print(leaves)
+            fails <- function(x) { one(x); stop("oops ", x) }
+            print(tryCatch(fails(1), error = function(e) list(conditionMessage(e), conditionCall(e))))
+            top <- function() fails(2); top()
+            """,
+        "attached": r"""
+            # every one of these says so when it's called
+            plainly <- function(x) x
+            base_of <- function(n) get(n, baseenv())
+            hits <- new.env()
+            say <- function(n) assign(n, 1L + mget(n, envir = hits, ifnotfound = 0L)[[1L]], envir = hits)
+            report <- function(where) for (n in sort(ls(hits, all.names = TRUE))) cat(where, n, get(n, hits), "\n")
+            early <- function(x) { on.exit(cat("early done\n")); for (i in 1:2) x <- x + i; x }
+            print(early(1))
+            NAMES <- c("::", "get0", "get", "invisible", "baseenv", "base", "substitute", "missing", "quote", "eval", "exists",
+              "sys.call", "sys.parent", "parent.frame", "sys.function", "returnValue", "environment", "identical", "(", "if", "&&", "!",
+              "==", "[[", "[", "$", "<-", "<<-", "=", "c", "list", "paste", "paste0", "for", "while", "tryCatch", "match",
+              "vapply", "is.null", "is.call", "as.call", "as.name", "typeof", "length", "names", "body", "stop", "return", "repeat",
+              "seq_len", "seq_along", "cat2", "sprintf", "now", "enter", "step", "busy", "top", "id", "env")
+            body_of <- function(n) as.call(list(quote(`{`), call("say", n), call("stop", paste("called my", n))))
+            mine <- lapply(NAMES, function(n) { f <- function(...) NULL; body(f) <- bquote(ANGRY(.(n))); f })
+            names(mine) <- NAMES
+            STOP <- stop; CAT <- cat; ANGRY <- function(n) STOP("called my ", n, " in ", CAT("ANGRY", n, "\n"))
+            target <- function(a, password, ...) UseMethod("target")
+            target.default <- function(a, password, ...) sum(a)
+            simple <- function(a, b = 2) a + b
+            lazy <- function(a, unused) a
+            quick <- function(n) n
+            as.list.call <- `as.list.{` <- as.list.language <- as.character.name <- as.character.call <- length.call <- function(x, ...) ANGRY("method")
+            as.list.function <- unique.integer <- rep.integer <- rep.character <- format.character <- function(x, ...) ANGRY("method2")
+            inner <- function(a) { on.exit(cat("inner done", a, "\n")); simple(a) }
+            attach(mine, warn.conflicts = FALSE)              # as a package would
+            cat("begin\n"); cat("attached", simple(1), lazy(3, ANGRY("forced")), inner(4), target(5, "hunter2"), "\n")
+            cat("end\n")
+            """,
+        "brace": r"""
+            seen <- 0L
+            before <- function(x) { y <- x + 1; y }
+            print(before(1))
+            `{` <- function(...) .Primitive("{")(seen <<- seen + 1L, cat("mine", nargs(), "\n"), for (n in seq_len(nargs())) v <- eval(sys.call()[[n + 1L]], parent.frame()), v)
+            print(before(1))
+            two <- function(x) { y <- x; y * 2 }
+            bare <- function(x) x + 1
+            none <- function() NULL
+            nest <- function(x) { f <- function(z) { z + 1; z + 2 }; f({ x }) }
+            empty <- function() `{`()
+            print(two(4)); print(bare(4)); print(none()); print(nest(5)); print(seen)
+            print(two); print(body(nest)); two
+            loc <- function(`{`, on.exit = 3, `function` = 1) `{` + on.exit
+            print(loc(4))
+            quiet <- function(x) { .Primitive("invisible")(x) }
+            quiet(3); print(withVisible(quiet(3))$visible)
+            """,
+        "scopes": r"""
+            arg <- function(on.exit, `{` = 3, get0 = stop("forced"), invisible = stop("forced2"), base = 1) on.exit(5) + 1
+            print(arg(function(x) x * 10))
+            inside <- function(x) {
+              `{` <- function(a, b) "my brace"; on.exit <- function(...) "my exit"; `::` <- function(a, b) "my colons"
+              invisible <- get0 <- baseenv <- substitute <- function(...) stop("mine")
+              g <- function(y) { 1; 2 }
+              h <- function() on.exit(3)
+              k <- function() base::sum
+              list(g(1), h(), k(), {1; 2})
+            }
+            str(inside(1))
+            e <- new.env(); local({ `{` <- function(...) "env brace"; w <- function(q) { q; q } }, e); print(e$w(1))
+            library(stats); ok <- function(x) { on.exit(cat("x\n")); for (i in 1:3) x <- x + 1; x }
+            print(ok(1))
+            reg <- function(e) cat("finalized", ok(1), "\n")
+            for (i in 1:3) { z <- new.env(); reg.finalizer(z, reg); rm(z); noise <- gc() }
+            """,
+        "function": r"""
+            fine <- function(x) { x + 1 }
+            print(fine(1))
+            eval(quote(`function` <- function(args, body, ...) { b <- substitute(body); list("made", length(b), b) }))
+            z <- function(x) { x; 1 }
+            str(z[1:2]); print(z[[3]]); print(fine(2))
+            """,
+        "saved": r"""
+            `{` <- function(...) .Primitive("list")(...)[[...length()]]
+            h <- function(x) { on.exit(cat("left\n")); x; x + 1 }; k <- function(x) x * 2
+            e <- new.env(parent = baseenv()); environment(h) <- e; environment(k) <- e
+            print(serialize(k, NULL)[1:4]); print(unserialize(serialize(k, NULL))(4)); print(body(h)); print(identical(body(k), quote(x * 2)))
+            """,
+        "tail_calls": r"""
+            braces <- "{"; one <- function(x) x
+            loop <- function(n) if (n == 0) "done" else Tailcall(loop, n - 1)
+            print(one(if (getRversion() >= "4.4.0") loop(20000) else "done"))
+            """,
+        "internal": r"""
+            .Internal <- function(call) stop("my internal")
+            f <- function(x) { on.exit(cat("bye\n")); x }
+            print(f(2)); print(body(f))
+            """,
+        "finalizers": r"""
+            count <- 0L; up <- function(n) { count <<- count + 1L; n }
+            work <- function(i) { e <- new.env(); reg.finalizer(e, function(e) up(1L)); up(c(a = i, b = 2)) }
+            gctorture2(40L); for (i in 1:60) work(i); gctorture2(0L); again <- gc(); print(count)
+            """,
+    }  # fmt: skip
+
+    @needs("Rscript")
+    def test_names_you_can_redefine(self):
+        for name, text in self.OWN_NAMES.items():
+            self.write("%s/%s.R" % (name, name), text)
+        before, project = self.everything(), self.dir
+        for name in self.OWN_NAMES:
+            with self.subTest(name):
+                self.dir = os.path.join(project, name)  # what one project redefines says nothing about another
+                try:
+                    alone, watched, notes = self.alone_and_watched("Rscript", name + ".R")
+                finally:
+                    self.dir = project
+                plain = lambda text: [l for l in text.split("\n") if not l.startswith(("<environment", "<bytecode"))]
+                self.assertEqual(plain(alone[0]), plain(watched[0]))
+                self.assertEqual(alone[1:], watched[1:])
+                self.assertEqual(1 if name == "one_by_one" else 0, alone[2], alone[1])
+                # Everything we add rests on .Internal. A project with one of its own runs as always, without being seen.
+                self.assertEqual(name != "internal", any(n[0] == "step" for n in notes))
+        self.assertEqual(before, self.everything())
+
+    @needs("Rscript")
+    def test_a_function_saved_while_watched_works_without_codemap(self):
+        saved = os.path.join(self.cache, "saved.rds")
+        for name, brace in (("plain", ""), ("own", "`{` <- function(...) .Primitive('list')(...)[[...length()]]\n")):
+            code = brace + 'f <- function(x) { on.exit(cat("left\\n")); x + 1 }\nenvironment(f) <- baseenv()\n'
+            self.write("save.R", code + "saveRDS(f, commandArgs(TRUE))\nprint(f(1))\n")
+            out = self.codemap("watch", "--print", "--all", "Rscript", "save.R", saved)
+            self.check(out, "f()  x=1")
+            load = "f <- readRDS('%s'); environment(f) <- globalenv(); `::` <- `get0` <- function(...) stop('no'); print(f(4))"
+            r = subprocess.run(["Rscript", "-e", load % saved], capture_output=True, timeout=120)
+            self.assertEqual((0, "left\n[1] 5\n"), (r.returncode, r.stdout.decode()), r.stderr)
+
+    @needs("Rscript")
+    @unittest.skipUnless(has_package("callr"), "needs the R package callr")
+    def test_tools_that_walk_through_your_functions(self):
+        # callr looks through a function's code before it sends it to another R, and only expects plain code there.
+        self.write("away.R", "print(callr::r(function() { g <- function(x) x; g(3) }))\n")
+        alone, watched, _ = self.alone_and_watched("Rscript", "away.R")
+        self.assertEqual(alone, watched)
+        self.assertEqual(0, alone[2], alone[1])
+
     @needs("Rscript")
     def test_your_own_profile_still_runs(self):
         self.write(".Rprofile", """
