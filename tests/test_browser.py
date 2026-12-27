@@ -410,9 +410,12 @@ class PlainScripts(BrowserTest):
             self.write(name, text)
 
         def act(b):
-            b.type("#who", "Ana")
+            # One key at a time, as people type. Sent all at once, Safari often drops one, without codemap as well.
+            for key in "Ana":
+                b.type("#who", key)
             self.assertTrue(b.reads("#n", "3"))
-            b.type("#pw", "open-sesame\ue007")
+            for key in "open-sesame\ue007":
+                b.type("#pw", key)
             self.assertTrue(b.reads("#n", "checked 11"))
 
         out = self.shop(act)
