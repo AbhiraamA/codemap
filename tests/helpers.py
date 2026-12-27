@@ -11,6 +11,7 @@ import types
 import unittest
 
 from codemap.live.launch import Launcher
+from codemap.live.pages import Pages
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -95,7 +96,7 @@ class ProjectTest(unittest.TestCase):
         """The same command without and with recording: two of (what it printed, errors, exit code), and the notes."""
         folder = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, folder, True)
-        feed = types.SimpleNamespace(otel_port=9)
+        feed = types.SimpleNamespace(otel_port=9, pages=Pages(self.dir))
         launcher = Launcher(types.SimpleNamespace(rest=list(command), menu=False), self.dir, folder, feed)
         ran = []
         for env in (dict(os.environ), launcher.env):

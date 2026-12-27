@@ -25,7 +25,7 @@ def view_watch(o):
             signal.signal(getattr(signal, name), lambda *_: sys.exit(1))
     loose = {"ignore_cleanup_errors": True} if sys.version_info >= (3, 10) else {}
     with tempfile.TemporaryDirectory(prefix="codemap-", **loose) as folder:
-        feed = LiveFeed(folder)
+        feed = LiveFeed(folder, root)
         feed.listen()
         launcher = Launcher(o, root, folder, feed)
         plans = launcher.plan(split_programs(o.rest))
@@ -95,6 +95,8 @@ def report(o, root, feed, runs, ended, said):
         say(warn("\n  Nothing was recorded for this folder: ") + clean(root))
         for tip in tips(feed, runs):
             say("  " + tip)
+    for note in feed.notes:
+        say(warn("  " + note))
     if feed.skipped:
         say(dim("  Ran normally, but couldn't be followed: " + ", ".join(sorted(map(clean, feed.skipped))[:6])))
     say()

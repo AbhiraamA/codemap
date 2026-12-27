@@ -162,6 +162,8 @@ def start_commands(p):
             if n in p.files:
                 if not any(r[3][-1] == n for r in found):
                     add("", [n], "looks like the main file", 3)
+    if not found and has("", "index.html"):
+        add("", ["index.html"], "web page", 3)
     return [(d, words, what) for _, _, d, words, what in sorted(found, key=lambda x: x[:2])]
 
 

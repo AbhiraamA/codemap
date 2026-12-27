@@ -6,13 +6,14 @@
   const { AsyncLocalStorage } = require('async_hooks'), { threadId } = require('worker_threads');
   const ROOT = env.CODEMAP_ROOT.replace(/[\\/]+$/, '') + path.sep, SKIP = new Set(env.CODEMAP_SKIP.split(','));
   const SECRET = /pass(word|wd|phrase)?$|passw|secret|token|api_?key|private_?key|credential|auth(orization)?$|cookie|session_?id/i;
+  const clock = Date.now;                              // Next.js puts its own in place of this one
   const als = new AsyncLocalStorage(), fns = [];
   let fd = null, next = 0, win = 0, used = new Map(), missed = new Map(), slow = 0;
 
   function write(...what) {
     try {
       if (fd === null) {
-        fd = fs.openSync(path.join(DIR, `${process.pid}-${threadId}-${Date.now()}.log`), 'a', 0o600);
+        fd = fs.openSync(path.join(DIR, `${process.pid}-${threadId}-${clock()}.log`), 'a', 0o600);
         const main = process.argv.slice(1).map((a) => (a.startsWith(ROOT) ? a.slice(ROOT.length) : a)).join(' ') || 'node';
         write('hello', process.pid, process.ppid, 'Node', main.slice(0, 200));
       }
@@ -61,8 +62,10 @@
     while (left > 0) { Atomics.wait(cell, 0, 0, Math.min(left, 0.05) * 1000); left -= 0.05; if (left > 0) { speed(); if (!slow) return; } }
   }
 
+  // What is running right now. A request to a dev server only counts once something of yours happens in it.
+  const running = () => { const me = als.getStore(); if (me && me.wake) me.wake(); return me; };
   function enter(id, args) {
-    const by = als.getStore(), now = Date.now();
+    const by = running(), now = clock();
     if (now - win > 100) tick(now);
     const f = fns[id];
     if (!f.sent) { f.sent = true; write('fn', id, f.rel, f.line, f.name); }
@@ -79,7 +82,7 @@
     return me;
   }
   function leave(me, kind, data) {
-    if (me.call !== null) { write('step', kind, me.call, me.id, null, -1, Date.now() / 1000, 'MainThread', data); wait(); }
+    if (me.call !== null) { write('step', kind, me.call, me.id, null, -1, clock() / 1000, 'MainThread', data); wait(); }
   }
   const cm = {
     s(id, args, f) {                                   // a normal function
@@ -259,7 +262,7 @@
     return { code: out + src.slice(at), made };
   }
 
-  const mine = (file) => file && file.startsWith(ROOT) && !file.slice(ROOT.length).split(path.sep).slice(0, -1).some((d) => SKIP.has(d));
+  const mine = (file) => file && file.startsWith(ROOT) && !/\.timestamp-\d+-/.test(file) && !file.slice(ROOT.length).split(path.sep).slice(0, -1).some((d) => SKIP.has(d));
   function quietly(f) { const w = process.emitWarning; process.emitWarning = () => {}; try { return f(); } finally { process.emitWarning = w; } }
   function follow(src, file, esm) {
     const rel = file.slice(ROOT.length).split(path.sep).join('/');
@@ -273,15 +276,30 @@
     } catch { write('skip', rel); return src; }        // if the result isn't valid code, run the file untouched
   }
   const compile = Module.prototype._compile;
+  const real = new Map();                              // see LESSER below
   Module.prototype._compile = function (content, file, ...rest) {
+    if (real.has(file) && content === real.get(file)[0]) content = real.get(file)[1];
     if (typeof content === 'string' && mine(file) && rest[0] !== 'module') content = follow(content, file, false);
     return compile.call(this, content, file, ...rest);
   };
+  // In these versions of Node, a normal script that's loaded by `import` gets a lesser `require` (without `require.cache`)
+  // as soon as anyone listens in, and some packages then fail. So there, the script is loaded in the normal way instead.
+  const [major, minor, patch] = process.versions.node.split('.').map(Number), older = (a, b) => minor < a || (minor === a && patch < b);
+  const LESSER = (major === 22 && older(22, 3)) || major === 23 || (major === 24 && older(11, 1)) || (major === 25 && older(1, 0));
   if (Module.registerHooks) {
     Module.registerHooks({
       load(url, ctx, nextLoad) {
         const r = nextLoad(url, ctx);
         try {
+          if (LESSER && r.source && r.format === 'commonjs' && url.startsWith('file:') && ctx.conditions && ctx.conditions.includes('import')) {
+            const file = require('url').fileURLToPath(url.split('?')[0]), main = !process.mainModule && file === path.resolve(process.argv[1] || '');
+            // Only the first part of this runs. The rest is there because Node looks through it for the names it exports.
+            const text = typeof r.source === 'string' ? r.source : Buffer.from(r.source).toString();
+            const whole = `if (!arguments[1].cache) { arguments[2].exports = process.getBuiltinModule('module')._load(${JSON.stringify(file)}, null, ${main}); return; } ${text.replace(/^\uFEFF?(#!)?/, (m) => (m.includes('#!') ? '//' : ''))}`;
+            new vm.Script(Module.wrap(whole));
+            real.set(file, [whole, text]);
+            return { ...r, source: whole };
+          }
           if (r.source && url.startsWith('file:') && (r.format === 'module' || r.format === 'module-typescript')) {
             const file = require('url').fileURLToPath(url.split('?')[0]);
             if (mine(file)) {
@@ -300,14 +318,14 @@
   const kept = new Map();
   function store(...what) {
     const me = als.getStore();
-    if (!me) return;
-    const now = Date.now(), key = me.id + '|' + what[0] + '|' + (what[0] === 'sql' ? what[3].slice(0, 60) : what[1] + what[3]);
+    if (!me || me.wake) return;
+    const now = clock(), key = me.id + '|' + what[0] + '|' + (what[0] === 'sql' ? what[3].slice(0, 60) : what[1] + what[3]);
     let k = kept.get(key);
     if (!k || now - k.at > 100) { kept.set(key, k = { at: now, n: 0, late: k ? k.late : 0, what, me }); }
     k.n++; k.what = what; k.me = me;
     if (k.n <= 25 || slow) { write(what[0], me.call, me.id, ...what.slice(1), now / 1000, 1 + k.late); k.late = 0; } else k.late++;
   }
-  process.on('exit', () => { for (const k of kept.values()) if (k.late) write(k.what[0], k.me.call, k.me.id, ...k.what.slice(1), Date.now() / 1000, k.late); });
+  process.on('exit', () => { for (const k of kept.values()) if (k.late) write(k.what[0], k.me.call, k.me.id, ...k.what.slice(1), clock() / 1000, k.late); });
   const sql = (system, where, text, params) => { try { if (typeof text === 'string') store('sql', system, String(where || ''), text.slice(0, 4000), (Array.isArray(params) ? params : params && typeof params === 'object' ? [...text.matchAll(/[:@$](\w+)/g)].map((m) => (m[0] in params ? params[m[0]] : params[m[1]])) : params === undefined ? [] : [params]).slice(0, 40).map((v) => brief(v, '', false))); } catch {} };
   const around = (o, name, before) => { const f = o && o[name]; if (typeof f !== 'function' || f.__cm) return; const g = function (...a) { try { before.call(this, ...a); } catch {} return f.apply(this, a); }; Object.defineProperties(g, { __cm: { value: 1 }, name: { value: f.name }, length: { value: f.length } }); try { o[name] = g; } catch {} };
   const base = (p) => (p && p !== ':memory:' ? path.basename(String(p)) : 'in memory');
@@ -360,7 +378,7 @@
   const DATA = /\.(json|csv|txt|ya?ml|toml|xml|md|html|tsv|parquet|jsonl|ini|env|xlsx|png|jpe?g|pdf|log|dat)$/i;
   const file = (p, writes, adds) => {
     if (p instanceof URL) p = require('url').fileURLToPath(p);
-    if (typeof p !== 'string' || !als.getStore()) return;
+    if (typeof p !== 'string' || !als.getStore() || als.getStore().wake) return;
     const full = path.resolve(p), inside = full.startsWith(ROOT);
     if (/^\/(dev|proc|sys)\//.test(full) || full.startsWith(DIR) || /\.[cm]?[jt]sx?$/.test(full) || (inside ? full.slice(ROOT.length) : full).split(path.sep).slice(0, -1).some((d) => SKIP.has(d))) return;
     if (!writes && (!inside || !DATA.test(full))) return;
@@ -374,11 +392,17 @@
   Module.syncBuiltinESMExports();
 
   // ── talking to other programs ──
-  function reach(host, port, label) { const me = als.getStore(); if (me) write('out', me.call, me.id, String(host), +port || 0, label, Date.now() / 1000); }
+  function reach(host, port, label) { const me = running(); if (me) write('out', me.call, me.id, String(host), +port || 0, label, clock() / 1000); }
   const dc = require('diagnostics_channel'), clean = (p) => String(p || '/').split('?')[0].slice(0, 60);
   dc.subscribe('undici:request:create', ({ request }) => { try { const u = new URL(String(request.origin)); reach(u.hostname, u.port || (u.protocol === 'https:' ? 443 : 80), `${request.method} ${clean(request.path)}`); } catch {} });
-  const http = require('http'), send = http.ClientRequest.prototype.onSocket;
-  http.ClientRequest.prototype.onSocket = function (...a) { try { reach(this.host, this.port || (this.agent && this.agent.defaultPort) || (this.protocol === 'https:' ? 443 : 80), `${this.method} ${clean(this.path)}`); } catch {} return send.apply(this, a); };
+  const http = require('http');
+  // Node hands over a request's body outside the function that asked for it. Whoever listens first is who it belongs to.
+  const Message = http.IncomingMessage.prototype, askers = new WeakMap(), { on, emit } = Message;
+  const listens = function (name, f) { try { const me = als.getStore(); if (me && !askers.has(this)) askers.set(this, me); } catch {} return on.call(this, name, f); };
+  Message.on = Message.addListener = listens;
+  Message.emit = function (...a) { const me = als.getStore() ? undefined : askers.get(this); return me ? als.run(me, () => emit.apply(this, a)) : emit.apply(this, a); };
+  const ports = new WeakMap(), send = http.ClientRequest.prototype.onSocket;
+  http.ClientRequest.prototype.onSocket = function (...a) { try { reach(this.host, ports.get(a[0]) || (this.agent && this.agent.defaultPort) || (this.protocol === 'https:' ? 443 : 80), `${this.method} ${clean(this.path)}`); } catch {} return send.apply(this, a); };
   const cp = require('child_process'), launch = () => { const me = als.getStore(); if (me) write('launch', me.id); };
   for (const k of ['spawnSync', 'execSync', 'execFileSync']) { const f = cp[k]; cp[k] = function (...a) { launch(); return f.apply(this, a); }; }
   const spawn = cp.ChildProcess.prototype.spawn;
@@ -386,6 +410,52 @@
   const net = require('net'), listen = net.Server.prototype.listen, connect = net.Socket.prototype.connect;
   net.Server.prototype.listen = function (...a) { this.once('listening', () => { const at = this.address(); if (at && at.port) write('listen', at.port); }); return listen.apply(this, a); };
   const KNOWN = new Set([5432, 3306, 6379, 27017, 1433, 5672, 9092, 11211, 9200]);
-  net.Socket.prototype.connect = function (...a) { try { const o = Array.isArray(a[0]) ? a[0][0] : a[0]; const port = +(o && o.port !== undefined ? o.port : o); if (KNOWN.has(port)) reach((o && o.host) || 'localhost', port, 'connects'); } catch {} return connect.apply(this, a); };
-  process.on('exit', () => { tick(Date.now()); if (fd !== null) write('bye'); });
+  net.Socket.prototype.connect = function (...a) { try { const o = Array.isArray(a[0]) ? a[0][0] : a[0]; const port = +(o && o.port !== undefined ? o.port : o); if (port) ports.set(this, port); if (KNOWN.has(port)) reach((o && o.host) || 'localhost', port, 'connects'); } catch {} return connect.apply(this, a); };
+  // ── a dev server: also follow the scripts it sends to the browser ──
+  if (env.CODEMAP_PAGE) try {
+    let at = false, ended = false;
+    const off = (why) => { if (!ended) { ended = true; write('browser', 'off', String(why).slice(0, 300)); } };
+    const passes = fns.push({ rel: 'dev server', line: 0, name: 'passes it on' }) - 1;
+    const vite = require(path.join(__dirname, 'browser_vite.cjs')), nextjs = require(path.join(__dirname, 'browser_next.cjs'));
+    const page = {
+      to: env.CODEMAP_PAGE, root: ROOT, mine, off, oldest: '22.15 or newer (23.5 for version 23)', cache: path.join(DIR, 'vite-' + process.pid),
+      attached(name) { at = true; write('browser', 'on', name || 'vite'); },
+      on: () => at,
+      trouble(e) { off((e && e.message) || e); },
+      skip(rel) { write('skip', rel); },
+      quietly: (f) => als.exit(f),
+      request(req, res, go) {
+        const me = { id: passes, call: null };
+        me.wake = () => {
+          me.wake = null; me.call = ++next;
+          const f = fns[passes];
+          if (!f.sent) { f.sent = true; write('fn', passes, f.rel, f.line, f.name); }
+          write('step', 'calls', me.call, passes, null, -1, clock() / 1000, 'MainThread', `${req.method} ${String(req.originalUrl || req.url).split('?')[0]}`.slice(0, 70));
+          res.once('close', () => leave(me, 'gives back', 'status ' + res.statusCode));
+        };
+        als.run(me, go);
+      },
+    };
+    if (path.basename(process.argv[1] || '') === 'browser_plain.cjs') globalThis.__codemapPlain = page;
+    const isNext = !globalThis.__codemapPlain && nextjs.attach(page);
+    if (isNext) {                                      // its server runs the same scripts, so they report here, too
+      fns[passes].name = 'answers';
+      const to = (me) => als.enterWith(me);
+      Object.defineProperty(globalThis, '__codemapPage', { enumerable: false, value: {
+        f: (rel, list) => { const first = fns.length; for (const [line, name] of list) fns.push({ rel, line, name }); return first; },
+        i(id, args) { const up = als.getStore(), me = enter(id, args || {}); me.up = up; to(me); return me; },
+        r(me, v) { me.v = v; return v; },
+        x(me, e) { me.bad = [e]; return e; },
+        o(me) { to(me.up); if (me.bad) leave(me, 'fails', util.types.isNativeError(me.bad[0]) ? me.bad[0].name : 'error'); else leave(me, 'gives back', brief(me.v)); me.v = undefined; },
+        z(me, v) { to(me.up); return v; },
+        k(me, v) { to(me); return v; },
+        n() {}, q() {}, s() {}, t() {},
+      } });
+    }
+    if (isNext || (!globalThis.__codemapPlain && vite.attach(page))) {
+      const from = net.Server.prototype.listen;
+      net.Server.prototype.listen = function (...a) { this.once('listening', () => { setTimeout(() => { if (!at) off('its settings are read in a way I don\'t know'); }, 500).unref(); }); return from.apply(this, a); };
+    }
+  } catch (e) { write('browser', 'off', String((e && e.message) || e).slice(0, 300)); }
+  process.on('exit', () => { tick(clock()); if (fd !== null) write('bye'); });
 })();

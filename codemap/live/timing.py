@@ -5,6 +5,17 @@ from collections import OrderedDict, defaultdict
 
 from ..ui import bar, clean, cut, math_ceil, ms, pad, plural
 
+REQUEST = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (/[^\s,?]*)")
+
+
+def same_request(asked, call):
+    """Is this call about the request that was asked for? None if it doesn't say which request it is about."""
+    a, b = REQUEST.search(asked or ""), REQUEST.search(call.given or "") or REQUEST.search(call.info[2])
+    if not a or not b:
+        return None
+    route = "/".join("[^/]+" if x[:1] == ":" else re.escape(x) for x in b.group(2).rstrip("/").split("/"))
+    return a.group(1) == b.group(1) and bool(re.match(route + r"/?\Z", a.group(2)))
+
 
 class Timing:
     """Works out where the time went, following each request through every program it touched."""
@@ -38,6 +49,7 @@ class Timing:
 
         for c in roots:
             look(c)
+        self.guessed = set()  # requests that could just as well have been another one
         for out, caller in sorted(outs, key=lambda p: p[0].start):
             where = feed.target(out.info)
             for c in waiting.get(where[1], ()) if where[0] == "thread" else ():
@@ -45,10 +57,17 @@ class Timing:
                     c not in self.claimed
                     and c.start >= out.start - 0.02
                     and (caller.end is None or c.start <= caller.end)
+                    and same_request(out.given, c) is not False
                 ):
-                    self.claimed.add(c)
-                    self.inside[out] = c
-                    break
+                    if out not in self.inside:
+                        self.inside[out] = c
+                        if same_request(out.given, c):
+                            break
+                    else:
+                        self.guessed.add(out)
+                        break
+            if out in self.inside:
+                self.claimed.add(self.inside[out])
         self.requests = sorted((c for c in roots if c not in self.claimed), key=lambda c: c.start - c.end)
         self.own = defaultdict(lambda: [0, 0.0])
         for c in roots:
@@ -104,11 +123,12 @@ class Timing:
             kinds.add(kind)
             shown += 1
             same = [x for x in self.requests if x.info == r.info]
-            total = max(r.end - r.start, 1e-9)
+            # What it set off can go on after it: a server's function is over before the request's body has arrived.
+            total = max([r.end] + [k.end for k in r.kids if k.end is not None]) - r.start or 1e-9
             out.append(
                 [
                     ("%s  " % ("SLOWEST" if shown == 1 else "NEXT"), 0),
-                    (ms(total), heat(1 if total >= 1 else 0.3 if total >= 0.2 else 0)),
+                    (ms(r.end - r.start), heat(1 if total >= 1 else 0.3 if total >= 0.2 else 0)),
                     (
                         "   "
                         + clean(re.sub("^loads ", "", r.info[2]))

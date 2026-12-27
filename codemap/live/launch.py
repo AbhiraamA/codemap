@@ -44,6 +44,7 @@ class Launcher:
         """The environment that makes each language load its recorder."""
         write_recorders(self.folder)
         own = {"CODEMAP_LIVE": self.folder, "CODEMAP_ROOT": self.root, "CODEMAP_SKIP": ",".join(sorted(SKIP_DIRS))}
+        own["CODEMAP_PAGE"] = "http://127.0.0.1:%d%s" % (self.feed.otel_port, self.feed.pages.path())
         env = dict(os.environ, PYTHONUNBUFFERED="1", **own)
         at = lambda n: os.path.join(self.folder, n).replace("\\", "/")
         joins = {
@@ -193,6 +194,8 @@ class Launcher:
             ] + argv[1:]
         if ext in (".js", ".mjs", ".cjs", ".ts", ".mts"):
             return argv[0], ["node"] + argv
+        if ext in (".html", ".htm"):  # a plain page: we send it to the browser ourselves
+            return argv[0], ["node", "--expose-internals", os.path.join(self.folder, "browser_plain.cjs")] + argv
         if ext in (".rb", ".php", ".r"):
             return argv[0], [{".rb": "ruby", ".php": "php", ".r": "Rscript"}[ext]] + argv
         if ext in BEAM_FILES:
