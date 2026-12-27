@@ -97,7 +97,9 @@
   }
   function soon() { if (!timer) timer = later(flush, 40); }
   function say(...m) { if (misses > 5) return; if (queue.length < 20000) queue.push(m); soon(); }
+  const undecided = new Set();                         // clicks and forms: does the browser go somewhere because of them?
   addEventListener('pagehide', () => {
+    for (const f of undecided) f();                    // the timer they wait for may never come now
     tick();
     say('bye');
     leave();
@@ -217,7 +219,8 @@
       el = hit || el;
       const tag = el.localName, me = root(type + ' ' + called(el, tag), !!hit);
       events.set(e, me);
-      later(() => {
+      const decide = () => {                           // once the program has had its say
+        if (!undecided.delete(decide)) return;
         let goes = false;
         try {
           if (!e.defaultPrevented && !e.cancelBubble) {     // the browser itself goes somewhere next
@@ -227,7 +230,9 @@
         } catch {}
         me.finish();
         if (goes) leave();
-      }, 0);
+      };
+      undecided.add(decide);
+      later(decide, 0);
     } catch {}
   }, { capture: true, passive: true });
 
