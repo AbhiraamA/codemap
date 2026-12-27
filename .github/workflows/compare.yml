@@ -7,7 +7,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5]
+        part: [1, 2, 3, 4, 5, 6]
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -19,6 +19,6 @@ jobs:
         with:
           node-version: 22
       - run: npm ci --prefix tests/browser
-      - run: python -u -m tests.browser.compare typing 24
+      - run: python -u -m tests.browser.compare typing 20
         env:
           CODEMAP_BROWSER: safari
