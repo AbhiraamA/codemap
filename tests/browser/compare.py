@@ -168,16 +168,18 @@ SERIES = ((0, 0), (8, 0), (8, 0.02), (30, 0.01), (6, 0.08), (3, 0.2))
 
 
 NOTES = """
-    window.notes = [];
-    const note = (...a) => window.notes.push(Math.round(performance.now()) + ' ' + a.map(String).join(' ').slice(0, 300));
+    window.notes = JSON.parse(sessionStorage.notes || "[]");
+    const note = (...a) => { window.notes.push(Math.round(performance.now()) + ' ' + a.map(String).join(' ').slice(0, 300)); sessionStorage.notes = JSON.stringify(window.notes.slice(-40)); };
+    addEventListener('pagehide', () => note('THE PAGE IS LEFT'));
     for (const k of ['debug', 'log', 'warn', 'error']) { const real = console[k]; console[k] = (...a) => { note(k, ...a); real.apply(console, a); }; }
     addEventListener('error', (e) => note('ERROR', e.message));
     addEventListener('unhandledrejection', (e) => note('REJECTED', e.reason));
 """
 
 
-def fair(which, rounds):
-    """Exactly what the hot reload tests do, with a new server and page each time."""
+def fair(which, how, rounds):
+    """The hot reload tests' own steps, with a new server and page each time. `how` a save is done: "emptied" first and then
+    written, so that Vite can find the file empty, or "whole", where it's complete at every moment."""
     files, app = {"react": (t.REACT, "App.tsx"), "vue": (t.VUE, "App.vue"), "svelte": (t.SVELTE, "App.svelte")}[which]
     total = {}
     for i, codemap in turns(rounds):
@@ -190,6 +192,8 @@ def fair(which, rounds):
             path = os.path.join(test.dir, "src", app)
             with open(path, encoding="utf-8") as fh:
                 original = fh.read()
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(original.replace("Orders v1", "Orders v001"))
             with Run(test, codemap, [*t.VITE, "--port"], API_PORT="9") as run:
                 b = run.browser
                 b.go(run.url)
@@ -200,22 +204,26 @@ def fair(which, rounds):
                     for last in [False] * edits + [True]:
                         time.sleep(0.1 if last else 0)
                         version += 1
-                        with open(path, "w", encoding="utf-8") as fh:
-                            fh.write(original.replace("Orders v1", "Orders v%d" % version))
+                        with open(path, "w" if how == "emptied" else "r+", encoding="utf-8") as fh:
+                            fh.write(original.replace("Orders v1", "Orders v%03d" % version))
                         time.sleep(gap)
-                    came = b.reads("#title", "Orders v%d" % version, seconds=6)
+                    came = b.reads("#title", "Orders v%03d" % version, seconds=6)
                     n = total.setdefault((codemap, nr), [0, 0])
                     n[0] += 1
                     n[1] += not came
                     if not came:
                         served = re.search(r"Orders v(\d+)", run.get("src/" + app))
                         print("  round %d %s series %d: page shows %r, server serves v%s, file has v%d" % (i, "codemap" if codemap else "plain", nr, b.text("#title"), served and served.group(1), version), flush=True)  # fmt: skip
-                        print("    " + "\n    ".join(b.run("return window.notes.slice(-12)")), flush=True)
+                        print(
+                            "    " + "\n    ".join(b.run("return JSON.parse(sessionStorage.notes || '[]').slice(-12)")),
+                            flush=True,
+                        )
+                        print("    server: " + "\n    ".join(run.output().splitlines()[-12:]), flush=True)
                         print("    asked for: " + ", ".join(b.run("return performance.getEntriesByType('resource').filter(e => /App\\./.test(e.name)).slice(-6).map(e => e.name.split('?')[1] + ' ' + Math.round(e.startTime) + '-' + Math.round(e.responseEnd))")), flush=True)  # fmt: skip
         finally:
             test.doCleanups()
     for (codemap, nr), n in sorted(total.items()):
-        print("RESULT fair %-7s %-7s series %d: %d of %d missed" % (which, "codemap" if codemap else "plain", nr, n[1], n[0]))  # fmt: skip
+        print("RESULT fair %-7s %-7s %-7s series %d: %d of %d missed" % (which, how, "codemap" if codemap else "plain", nr, n[1], n[0]))  # fmt: skip
 
 
 READY = "(() => { const e = document.querySelector('#add'); return !!e && Object.keys(e).some(k => k.startsWith('__reactProps')); })()"
