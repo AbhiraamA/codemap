@@ -261,7 +261,7 @@
     return { code: out + src.slice(at), made };
   }
 
-  const mine = (file) => file && file.startsWith(ROOT) && !file.slice(ROOT.length).split(path.sep).slice(0, -1).some((d) => SKIP.has(d));
+  const mine = (file) => file && file.startsWith(ROOT) && !/\.timestamp-\d+-/.test(file) && !file.slice(ROOT.length).split(path.sep).slice(0, -1).some((d) => SKIP.has(d));
   function quietly(f) { const w = process.emitWarning; process.emitWarning = () => {}; try { return f(); } finally { process.emitWarning = w; } }
   function follow(src, file, esm) {
     const rel = file.slice(ROOT.length).split(path.sep).join('/');

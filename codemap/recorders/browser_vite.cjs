@@ -24,10 +24,9 @@ function names(p, out) {                               // a parameter -> the nam
   else if (p.type === 'AssignmentPattern') names(p.left, out);
   else if (p.type === 'RestElement') names(p.argument, out);
 }
-const from_ = (stack) => stack.some(Boolean);
 function nameOf(n, up, key, owner) {
   if (n.id && n.id.name) return n.id.name;
-  const label = (k) => (k ? k.name || (typeof k.value === 'string' ? k.value : null) : null);
+  const label = (k) => (k ? k.name || (typeof k.value === 'string' && !/[./\\]/.test(k.value) ? k.value : null) : null);
   if (up.type === 'VariableDeclarator' && key === 'init') return up.id.name || null;
   if (up.type === 'AssignmentExpression' && key === 'right') return up.left.name || label(up.left.property);
   if (key === 'value' && /^(Property|ObjectProperty)$/.test(up.type)) return up.kind && up.kind !== 'init' ? null : label(up.key);
@@ -72,7 +71,8 @@ function instrument(code, tree, map, rel, more = {}) {
     if (FUNCTION.test(n.type)) {
       entered = true;
       let name = nameOf(n, up, key, owner), line = name && (lineOf(n.start) || lineOf(n.id && n.id.start) || lineOf(up.key && up.key.start) || lineOf(n.body.start)), args = true;
-      if (component && name && ((!line && name === '_sfc_render') || (component[1] === 'svelte' && name === own && !from_(stack)))) { name = '<' + own + '>'; line = 1; args = false; }
+      const part = component && ((name === '_sfc_render' && !line) || (n.params[0] && n.params[0].name === '$$anchor' && !inside()));
+      if (part) { name = '<' + own + '>'; line = 1; args = false; }
       else if (name && !NOT_THEIRS.test(name)) name += '()';
       else name = null;
       n.params.forEach((p) => go(p, n, 'params', owner));      // these run before the body, so they're not inside it

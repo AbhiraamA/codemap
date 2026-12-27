@@ -20,7 +20,8 @@
   });
 
   // ── describing values, without running any of the program's code ──
-  const text = (s) => stringify(s.length > 28 ? s.slice(0, 27) + '…' : s);
+  const typed = new Set();                             // what was typed into password boxes, whatever the code calls it
+  const text = (s) => (typed.size && typed.has(s) ? '•••' : stringify(s.length > 28 ? s.slice(0, 27) + '…' : s));
   function brief(v, name, deep) {
     if (v !== undefined && v !== null && SECRET.test(name || '')) return '•••';
     const t = typeof v;
@@ -106,7 +107,15 @@
   function tick() { win = performance.now(); used.clear(); const m = missed; missed = new Map(); for (const [k, n] of m) { const [a, b] = k.split('>'); say('count', +a, +b, n); } }
   function name(rel, line, label) { fns.push({ rel, line, label, sent: false }); return fns.length - 1; }
   function known(id) { const f = fns[id]; if (!f.sent) { f.sent = true; say('fn', id, f.rel, f.line, f.label); } return id; }
-  function around() { const e = window.event; return cur || (e && events.get(e)) || null; }
+  const FROM_A_PERSON = /^(key(down|up|press)|input|change|(dbl|aux)click|pointer(down|up)|mouse(down|up)|touch(start|end)|drop|paste|popstate|hashchange)$/;
+  function around() {
+    if (cur) return cur;
+    const e = window.event;
+    if (!e) return null;
+    let me = events.get(e);
+    if (!me && FROM_A_PERSON.test(e.type)) { events.set(e, me = root(e.type)); later(me.finish, 0); }
+    return me || null;
+  }
   function begin(id, args, up) {
     const me = { id, up: null, root: null, call: null, open: 0, v: undefined, bad: null };
     if (performance.now() - win > 100) tick();
@@ -175,6 +184,10 @@
     const id = read(el, 'id');
     return words ? '"' + words.slice(0, 24) + '"' : id ? '#' + id.slice(0, 24) : '<' + tag + '>';
   }
+  const valueOf = get(HTMLInputElement.prototype, 'value');
+  window.addEventListener('input', (e) => {
+    try { const el = e.target; if (el instanceof HTMLInputElement && /password/i.test(read(el, 'type') || '')) { if (typed.size > 500) typed.clear(); typed.add(valueOf(el)); } } catch {}
+  }, { capture: true, passive: true });
   const named = new Map();
   function root(label, always, from) {                 // something that sets off everything after it
     if (!named.has(label)) { if (named.size > 300) label = label.split(' ')[0]; if (!named.has(label)) named.set(label, name(PAGE, 0, label)); }
