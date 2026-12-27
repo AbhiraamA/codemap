@@ -123,7 +123,7 @@ Open the page in your browser and use it. You see each click, the functions it r
 | Go | Yes | Yes | | | Yes | |
 | Java, Kotlin, C#, PHP, Ruby | Yes | Yes | | | | |
 | R | Yes | Yes | | | | |
-| Elixir, Erlang | Yes | Yes, with Erlang 27 or newer | | | | |
+| Elixir, Erlang | Yes | Yes, tested with Erlang 28 | | | | |
 | Web pages: plain HTML, Vite (React, Vue, Svelte), Next.js (experimental) | Yes | Yes | | | | localStorage, sessionStorage, IndexedDB |
 
 A blank means it isn't covered.
@@ -132,8 +132,9 @@ How this was tested:
 
 - Every live language in the table has an automated test. They run on Linux and macOS for every change. On Windows, the map, Python and Node are tested.
 - These real projects were also run on a Mac: cJSON (C), tinyxml2 (C++), strsim (Rust), shlex (Go), a sorting program from TheAlgorithms (Java), node-semver (Node), tabulate (Python) and mustache (Ruby). None of their files changed. PHP hasn't been tried on a real project yet.
+- On Linux, Express's test suite (Node) passes while recorded with this version. Flask's (Python) has one failure, which also happens without codemap. LevelDB (C++) and ripgrep (Rust) passed with version 2.0.
 - C# and Kotlin were run on a Mac with real projects: an ASP.NET Core app and the tests of MediatR, Polly and Spectre.Console (C#); a Ktor sample, Spring Petclinic, and the tests of hoplite and okio (Kotlin). None of their files changed, and results matched a normal run, except three okio tests that need the project folder to be named okio.
-- R, Elixir and Erlang were run on a Mac with real projects: withr, R6, rprojroot and three Shiny examples (R); Livebook, mime and gen_stage (Elixir); poolboy and recon (Erlang). Only Erlang 28 was tested. Some of poolboy's own tests fail now and then, with or without codemap, and may do so a little more often while watched.
+- R, Elixir and Erlang were run on a Mac with real projects: withr, R6, rprojroot and three Shiny examples (R); Livebook, mime and gen_stage (Elixir); poolboy and recon (Erlang). Some of poolboy's own tests fail now and then, with or without codemap, and may do so a little more often while watched.
 - Web pages are tested with small sample projects in Chrome and Firefox on Linux, and in Chrome and Safari on macOS. These real projects were also run on a Mac in Chrome: Excalidraw, shadcn-admin, Vitesse, SvelteKit's RealWorld app, 2048 and tailwind-nextjs-starter-blog (Next.js). Excalidraw, shadcn-admin, Vitesse and 2048 were also run in Firefox. Vite 5 to 8 and Next.js 15 and 16 were tried.
 - For storage, SQLite and files were tested, and Postgres and Redis were tested on Linux against real servers, from both Python and Node. There is also code to follow MySQL and MongoDB, but it hasn't been tested against real servers.
 
@@ -144,6 +145,7 @@ How this was tested:
 - **Watched programs run slower,** so use the times to compare steps, not as exact speeds.
 - **It can't see** scripts in pages served by Flask, Django or Express, or Rust crates marked `no_std`.
 - **Web pages:** following a Vite page needs Node 22.15 or newer (23.5 for version 23). With an older one your app still runs, but the page isn't followed.
+- **Safari** can drop the first letter typed into a page that has just loaded. In automated tests that happened in 6 of 120 tries with codemap and 1 of 120 without, and never when typing began a second after loading.
 - **Elixir and Erlang:** if a program stops itself with `halt`, codemap can miss what ran just before. Recording also uses some of the Erlang VM's memory, so a test that measures the VM's total memory can fail.
 - **R** programs run much slower while they're watched.
 - **Kotlin** is followed in Gradle projects and single files, not Maven or Android. In multiplatform projects, only the JVM parts are.

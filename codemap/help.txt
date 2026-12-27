@@ -67,8 +67,8 @@ OPTIONS
   In 'trace' and 'watch', codemap's own options go before the program's name.
 
 Maps:   Python, JavaScript/TypeScript, Go, Rust, Java, Kotlin, C/C++, C#, Ruby, PHP, R, Elixir, Erlang
-Watch:  every function in Python, Node, Ruby, PHP, C, C++, C#, Rust, Go, Java, Kotlin, R, and Elixir and Erlang (Erlang 27
-        or newer). Web pages through Vite, Next.js (experimental) or plain HTML. Others through OpenTelemetry.
+Watch:  every function in Python, Node, Ruby, PHP, C, C++, C#, Rust, Go, Java, Kotlin, R, and Elixir and Erlang (tested
+        with Erlang 28). Web pages through Vite, Next.js (experimental) or plain HTML. Others through OpenTelemetry.
         If an Elixir or Erlang program stops itself with halt, what ran just before can be missing.
 Trace:  Python, Node
 Needs:  Python 3.8+, nothing to install. (On Windows, the moving screens need: pip install windows-curses)
