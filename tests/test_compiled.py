@@ -562,6 +562,23 @@ class Kotlin(ProjectTest):
         self.assertEqual({"part()", "withContext in inner()"}, {a for a, b in links if b == "check()"})
         self.assertEqual({"launch in request()"}, {a for a, b in links if b == "part()"})
 
+    @needs()
+    def test_finds_kotlins_library(self):
+        """Each way of installing Kotlin puts it somewhere else, and often there's only a link to the compiler."""
+        for compiler, lib in (
+            ("share/kotlinc/bin/kotlinc", "share/kotlinc/lib"),  # GitHub's Linux machines, SDKMAN, or by hand
+            ("Cellar/kotlin/2.2/bin/kotlinc", "Cellar/kotlin/2.2/libexec/lib"),  # Homebrew
+        ):
+            self.write(compiler, "#!/bin/sh")
+            self.assertIsNone(kotlin.library(os.path.join(self.dir, compiler)))
+            self.write(lib + "/kotlin-stdlib.jar", "")
+            link = os.path.join(self.dir, "kotlinc")
+            os.symlink(os.path.join(self.dir, compiler), link)
+            for way in (link, os.path.join(self.dir, compiler)):
+                self.assertEqual(os.path.join(self.dir, lib), kotlin.library(way))
+            os.unlink(link)
+        self.assertIsNone(kotlin.library(None))
+
     def test_where_a_value_ends(self):
         """A mistake here could change what a program does, so the ways a line can go on are checked one by one."""
         for value in (

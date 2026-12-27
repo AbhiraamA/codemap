@@ -4,6 +4,7 @@ Kotlin needs its own reader because so much can be left out: braces, return type
 recorder with Java, so a project with both shows up as one program.
 """
 
+import os
 import re
 
 from ..model import File
@@ -60,6 +61,19 @@ def memory(settings):
     size = re.search(r"-Xmx(\d+)([gG])", words)
     keep = [w for w in words.split() if not w.startswith(("-Xmx", "-XX:MaxMetaspaceSize"))]
     return " ".join(["-Xmx%dg" % max(4, int(size.group(1)) if size else 0), "-XX:MaxMetaspaceSize=2g"] + keep)
+
+
+def library(kotlinc):
+    """The folder with Kotlin's own library, looked for around its compiler. Homebrew keeps it in libexec."""
+    folder = os.path.dirname(os.path.realpath(kotlinc)) if kotlinc else ""
+    for _ in range(
+        3
+    ):  # never through the compiler itself, as in kotlinc/../lib: that only works on a Mac, and not always
+        for lib in (os.path.join(folder, "lib"), os.path.join(folder, "libexec", "lib")):
+            if folder and os.path.exists(os.path.join(lib, "kotlin-stdlib.jar")):
+                return lib
+        folder = os.path.dirname(folder)
+    return None
 
 
 def main_class(src, base):

@@ -591,12 +591,7 @@ class Builder:
         main = self.p.files.get(os.path.normpath(join(rel, argv[0])).replace(os.sep, "/"))
         if not main:
             raise CannotBuild("There's no file called %s here." % argv[0])
-        kotlinc, lib = os.path.realpath(shutil.which("kotlinc") or ""), None
-        for up in range(1, 4):
-            for sub in ("lib", os.path.join("libexec", "lib")):
-                home = os.path.join(kotlinc, *[".."] * up, sub)
-                if not lib and os.path.exists(os.path.join(home, "kotlin-stdlib.jar")):
-                    lib = os.path.normpath(home)
+        lib = kotlin.library(shutil.which("kotlinc"))
         if not lib:
             raise CannotBuild("I can't find 'kotlinc' and Kotlin's own library next to it. Is Kotlin installed?")
         files, todo = [], [main.rel]
