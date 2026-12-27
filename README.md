@@ -119,8 +119,8 @@ How this was tested:
 
 - Every live language in the table has an automated test, except Kotlin and C#. They run on Linux and macOS for every change. On Windows, the map, Python and Node are tested.
 - These real projects were also run on a Mac: cJSON (C), tinyxml2 (C++), strsim (Rust), shlex (Go), a sorting program from TheAlgorithms (Java), node-semver (Node), tabulate (Python) and mustache (Ruby). None of their files changed. PHP hasn't been tried on a real project yet.
-- Kotlin and C# were only checked with small samples and a hand-made OpenTelemetry message.
-- For storage, SQLite and files were tested. There is also code to follow Postgres, MySQL, Redis and MongoDB, but it hasn't been tested against real servers.
+- For Kotlin and C#, maps were drawn of two real projects: okio (Kotlin) and MediatR (C#). Codemap can't record their functions live. It only shows what OpenTelemetry reports, and that was checked with a hand-made message, not a real Kotlin or C# program.
+- For storage, SQLite and files were tested, and Postgres and Redis were tested on Linux against real servers, from both Python and Node. There is also code to follow MySQL and MongoDB, but it hasn't been tested against real servers.
 
 ## Limits
 
