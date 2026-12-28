@@ -404,6 +404,9 @@ class PlainScripts(BrowserTest):
         self.assertRegex(self.trip(out, "carts"), r"putCart\(\)(.*\n)+saves .*item: \"tea\", password: •••")
         self.check(out, "IndexedDB shop", "sessionStorage", without=("zzz", "eyJ"))
 
+    @unittest.skipIf(
+        os.environ.get("CODEMAP_TYPING") == "apart", "runs in a step of its own: see .github/workflows/test.yml"
+    )
     def test_typing(self):
         """Pressing a key starts something, like a click does. What's typed into a password box is never shown."""
         for name, text in TYPING.items():

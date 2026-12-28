@@ -113,7 +113,9 @@ codemap watch npm run dev                 a Vite project (React, Vue, Svelte), o
 
 Open the page in your browser and use it. You see each click, the functions it runs in the page, the requests it makes to your server and what gets stored. Only the dev server is recorded, never what you build. **Next.js support is experimental.**
 
-## For coding agents
+## For coding agents (experimental)
+
+In a small test on six small projects, agents fixed every bug with or without it, and were slower with it. It may help more on large projects, but that's untested.
 
 An agent can't use the live map, so it gets the same recording as short text:
 
@@ -166,6 +168,7 @@ How this was tested:
 - **Elixir and Erlang:** if a program stops itself with `halt`, codemap can miss what ran just before. If the computer is very busy, codemap can't always tell which function started a process or sent it a message, and then it leaves that link out instead of guessing. Recording also uses some of the Erlang VM's memory, so a test that measures the VM's total memory can fail.
 - **R** programs run much slower while they're watched.
 - **Kotlin** is followed in Gradle projects and single files, not Maven or Android. In multiplatform projects, only the JVM parts are.
+- **On Windows with Python older than 3.13,** very short calls can't be timed exactly.
 - **On Windows,** the map, Python and Node work directly. The automated tests there check printed output, and nobody has tried the moving screens yet. C, C++, C#, Rust, Go, Java and Kotlin need [WSL](https://learn.microsoft.com/windows/wsl/install). Watching R, Elixir, Erlang and web pages hasn't been tested on Windows.
 - A `?` on the map marks a best guess.
 

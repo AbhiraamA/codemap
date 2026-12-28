@@ -74,6 +74,13 @@ jobs:
       - run: python -m unittest tests.test_browser -v
         env:
           CODEMAP_BROWSER: ${{ matrix.browser }}
+          CODEMAP_TYPING: ${{ matrix.browser == 'safari' && 'apart' || '' }}
+      - name: typing in Safari (may fail, see Limits in the README)
+        if: matrix.browser == 'safari'
+        continue-on-error: true
+        run: python -m unittest tests.test_browser.PlainScripts.test_typing -v
+        env:
+          CODEMAP_BROWSER: safari
   tidy:
     runs-on: ubuntu-latest
     steps:

@@ -54,7 +54,7 @@ RUN THE CODE AND GET A REPORT AFTERWARDS
   codemap trace --live app.py               print each call as it happens
   For a server: start the trace, use the app, then press Ctrl+C for the report.
 
-FOR CODING AGENTS (short answers as text, no moving screens)
+FOR CODING AGENTS (experimental: short answers as text, no moving screens)
   codemap record app.py                     runs it, saves what happened, and prints a summary with a run number
   codemap record --for 20 server.py         a server: stop after 20 seconds
   codemap record --start server.py          or start it now, and end it later with: codemap record --stop
