@@ -3,7 +3,7 @@
 python -m tests.browser.compare hot react 10       quick edits: how many never reach the page?
 python -m tests.browser.compare next turbopack 6   clicks in Next.js: how many do nothing?
 python -m tests.browser.compare form 15            a form that leaves the page: how often is it seen?
-python -m tests.browser.compare typing 20          typing one key at a time: does the first letter get lost?
+python -m tests.browser.compare typing ABF 20      typing one key at a time: does the first letter get lost?
 """
 
 import os
@@ -301,12 +301,13 @@ WATCHER = """<script>
     for (const [kind, list] of [['keydown', page.keys], ['input', page.inputs]])
       addEventListener(kind, (e) => { list.push([performance.now(), !!page.ran, e.target.id, kind === 'input' ? e.target.value : e.key]); }, true);
 </script>"""
-ARMS = {  # with codemap? wait a second after loading? hold back what's sent until then?
-    "A plain, at once": (False, False, False),
-    "B codemap, at once": (True, False, False),
-    "C plain, after 1 s": (False, True, False),
-    "D codemap, after 1 s": (True, True, False),
-    "E codemap silent for 1 s, at once": (True, False, True),
+ARMS = {  # with codemap? wait a second after loading? hold back what's sent until then? type into a spare box first?
+    "A plain, at once": (False, False, False, False),
+    "B codemap, at once": (True, False, False, False),
+    "C plain, after 1 s": (False, True, False, False),
+    "D codemap, after 1 s": (True, True, False, False),
+    "E codemap silent for 1 s, at once": (True, False, True, False),
+    "F codemap, a spare box first": (True, False, False, True),  # as test_typing does in Safari
 }
 
 
@@ -326,13 +327,13 @@ def silent():
     return home
 
 
-def typing(rounds, only=""):
+def typing(only, rounds):
     """What test_typing does, one key at a time, with a new server and browser each time."""
     total, word, secret, home = {}, "Ana", "open-sesame", silent()
-    arms = [a for a in ARMS if not only or a[0] in only]
+    arms = [a for a in ARMS if a[0] in only]
     for i in range(rounds):
         for arm in arms[i % len(arms) :] + arms[: i % len(arms)]:
-            codemap, wait, hold = ARMS[arm]
+            codemap, wait, hold, spare = ARMS[arm]
             test = t.PlainScripts("test_typing")
             test.setUp()
             fresh()
@@ -348,21 +349,22 @@ def typing(rounds, only=""):
                     if wait:
                         assert b.until("all.at(-1).load > 0")
                         time.sleep(1)
-                    for box, keys in (("#who", word), ("#pw", secret + "\ue007")):
+                    for box, keys in (("#spare", "spare" * spare), ("#who", word), ("#pw", secret + "\ue007")):
                         for key in keys:
                             b.type(box, key)
                     time.sleep(1.5 if hold else 0.3)
                     pages = b.run("return all")
-                    boxes = b.run("return ['who', 'pw'].map(id => document.getElementById(id).value)")
+                    boxes = b.run("return ['who', 'pw', 'spare'].map(id => document.getElementById(id).value)")
                 out = run.output()
             finally:
                 test.doCleanups()
             keys = [k for p in pages for k in p["keys"] if len(k[3]) == 1]
             n = total.setdefault(
-                arm, dict(tries=0, lost=0, first=0, keydowns=0, inputs=0, reloads=0, unseen=0, gaps=[])
+                arm, dict(tries=0, lost=0, first=0, spare=0, keydowns=0, inputs=0, reloads=0, unseen=0, gaps=[])
             )
             n["tries"] += 1
-            n["lost"] += boxes != [word, secret]
+            n["lost"] += boxes[:2] != [word, secret]
+            n["spare"] += boxes[2] != "spare" * spare
             n["first"] += boxes[0] == word[1:]
             n["keydowns"] += len(keys)
             n["inputs"] += sum(len(p["inputs"]) for p in pages)

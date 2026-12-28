@@ -335,7 +335,7 @@ PLAIN_TS = {
 TYPING = {
     "index.html": """
         <!doctype html><title>In</title>
-        <button id="old">x</button><input id="who"><input id="pw" type="password"><p id="n"></p>
+        <button id="old">x</button><input id="who"><input id="pw" type="password"><input id="spare"><p id="n"></p>
         <script type="module" src="/main.ts"></script>
         """,
     "main.ts": """
@@ -411,6 +411,10 @@ class PlainScripts(BrowserTest):
 
         def act(b):
             # One key at a time, as people type. Sent all at once, Safari often drops one, without codemap as well.
+            # Safari can also lose the first letter typed into a page that has just loaded (README.md says so). That's
+            # not what this is about, so there it goes into a box that nobody looks at. Not one of the others may be lost.
+            for key in "spare" if WANTED == "safari" else "":
+                b.type("#spare", key)
             for key in "Ana":
                 b.type("#who", key)
             self.assertTrue(b.reads("#n", "3"))

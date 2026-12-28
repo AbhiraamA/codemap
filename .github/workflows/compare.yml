@@ -1,0 +1,28 @@
+name: compare                 # temporary: is every letter there when Safari types into a spare box first?
+on:
+  push:
+    paths: [.github/workflows/compare.yml]
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      CODEMAP_BROWSER: safari
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci --prefix tests/browser
+      - run: |
+          for i in $(seq 1 40); do
+            if python -m unittest tests.test_browser.PlainScripts.test_typing > said.txt 2>&1; then echo "TEST passed"; else echo "TEST FAILED"; cat said.txt; fi
+          done
+      - run: python -u -m tests.browser.compare typing F 40
