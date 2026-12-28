@@ -135,12 +135,11 @@ def follow(o, feed, got, programs, number, begin):
 
 
 # ── what this run can't tell ──
-STORES_SEEN = {"Python", "Node", "PHP page"}
 IN_C = {"C", "C++"}
 
 
 def gaps(feed, got, programs):
-    """[{text, about: the questions it matters for}]"""
+    """[{text, about: the questions it matters for, short: a few words, if it's true of every run}]"""
     out = []
     langs = {p["lang"] for p in feed.procs.values()}
     every = ["errors", "slow", "stored", "function", "request", "memory", "compare"]
@@ -149,7 +148,7 @@ def gaps(feed, got, programs):
     if feed.skipped:
         out.append(("These ran normally but couldn't be followed: " + ", ".join(sorted(map(clean, feed.skipped))[:6]), every))  # fmt: skip
     out += [(n, every) for n in feed.notes]
-    silent = [r["name"] for i, r in enumerate(programs) if not any(p.get("run") == i for p in feed.procs.values())]
+    silent = [r["name"] for i, r in enumerate(programs) if i not in {got.run_of(p) for p in feed.procs.values()}]
     if silent and feed.seen:
         out.append(("Nothing was recorded from %s." % ", ".join(silent), every))
     if got.dropped:
@@ -157,13 +156,28 @@ def gaps(feed, got, programs):
     going = sum(1 for c in got.first + list(got.last) if c.end is None and c.info[0] != "@")
     if going:
         out.append(("%s hadn't finished when the run ended: no result or time." % plural(going, "call"), ["errors", "slow", "function", "request"]))  # fmt: skip
-    out.append(("Only functions of this project are followed, not libraries or built-ins. Lambdas and one-line loops count as part of the function they're in.", ["function", "request", "errors"]))  # fmt: skip
-    out.append(("Values are shortened, and secrets are shown as •••. Values inside a function, between its start and its end, aren't recorded.", ["function", "request"]))  # fmt: skip
+    out.append(("Only functions of this project are followed, not libraries or built-ins. Lambdas and one-line loops count as part of the function they're in.", ["function", "request", "errors"], "library functions"))  # fmt: skip
+    out.append(("Values are shortened, so two that look the same can differ in what was cut. Secrets are shown as •••. Values inside a function, between its start and its end, aren't recorded.", ["function", "request"], "what was cut from long values, and values inside a function"))  # fmt: skip
+    if any(i[0] == "@" and i[1] != "store" for i in feed.seen):
+        out.append(
+            (
+                "Requests to other programs are seen when they're sent. Whether an answer came, or the caller gave up waiting, isn't recorded.",
+                ["errors", "request", "slow"],
+            )
+        )
+    if any(how == "gives back" and not gave for how, gave in got.ends.values()):
+        out.append(
+            (
+                "Where it only says 'returned', what a function gave back isn't recorded.",
+                ["function", "request", "compare"],
+            )
+        )
     if "Python" in langs:
-        out.append(("Python doesn't tell me why a function failed: look at what was printed, or at what the function was given.", ["errors", "function"]))  # fmt: skip
+        out.append(("Python doesn't tell me why a function failed: look at what was printed, or at what the function was given.", ["errors", "function"], "why a Python function failed (see what was printed)"))  # fmt: skip
     if langs - {"Python", "Node"} and feed.seen:
-        out.append(("What gets stored is only seen in Python and Node programs, on web pages, and through OpenTelemetry.", ["stored"]))  # fmt: skip
-    out.append(("What gets stored is seen for common databases, Redis, MongoDB and files, not for every library.", ["stored"]))  # fmt: skip
+        out.append(("What gets stored is only seen in Python and Node programs, on web pages, and through OpenTelemetry.", ["stored"], "what non-Python, non-Node programs store"))  # fmt: skip
+    if langs & {"Python", "Node"}:
+        out.append(("What gets stored is seen for common databases, Redis, MongoDB and files, not for every library.", ["stored"], "storage through less common libraries"))  # fmt: skip
     if feed.problems:
         out.append(
             ("The first time a step hits a memory problem, writing the report about it takes extra time.", ["slow"])
@@ -172,7 +186,7 @@ def gaps(feed, got, programs):
         out.append(("Memory that's never freed isn't searched for on a Mac. 'Still held at the end' shows where to look.", ["memory"]))  # fmt: skip
     elif not feed.checked:
         out.append(("Memory is only checked in C and C++ programs that I build%s." % (", and wasn't with --no-checks" if IN_C & langs else ""), ["memory"]))  # fmt: skip
-    return [dict(text=t, about=a) for t, a in out]
+    return [dict(text=g[0], about=g[1], short=g[2] if len(g) > 2 else "") for g in out]
 
 
 # ── in the background ──

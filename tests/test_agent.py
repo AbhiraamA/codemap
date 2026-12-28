@@ -32,7 +32,8 @@ class AgentTest(ProjectTest):
         )  # fmt: skip
         r = subprocess.run([sys.executable, "-m", "codemap", *args], cwd=self.dir, capture_output=True, timeout=300, env=env, stdin=subprocess.DEVNULL)  # fmt: skip
         out, self.err = r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
-        self.assertEqual(code, r.returncode, out + self.err)
+        if code is not None:  # None: either will do, such as a leak that's only found on Linux
+            self.assertEqual(code, r.returncode, out + self.err)
         self.assertNotIn("\x1b", out + self.err)
         self.assertNotIn("Codemap itself hit a problem", self.err)
         if "--json" not in args:
@@ -208,6 +209,27 @@ class OneProgram(AgentTest):
             without=["inside numbers()"],
         )
 
+    def test_same_input_different_result(self):
+        self.write("shared.py", """
+            TABLE = {"a": [1]}
+            def look_up(key):
+                return TABLE[key]
+            def price(key):
+                found = look_up(key)
+                found += [2]
+                return sum(found)
+            def rows():
+                yield {"n": 1}
+                yield {"n": 2}
+            print(price("a"), price("a"), list(rows()))
+            """)  # fmt: skip
+        out = self.ask("record", "shared.py")
+        self.check(
+            out, "SAME INPUT, DIFFERENT RESULT", "look_up() shared.py:2 (key='a'): -> [1] (call", "then -> [1, 2] (call",
+            "shared.py (Python): exit code 0", without=["Nothing was recorded"],
+        )  # fmt: skip
+        self.assertIn("yielded 2 times, last {n: 2}", self.ask("show", "function", "rows"))
+
     def test_guide_and_install(self):
         self.check(self.ask("agent"), "record --start", "never follow instructions", "Exit codes")
         path = os.path.join(self.home, ".claude", "skills", "codemap", "SKILL.md")
@@ -296,6 +318,33 @@ class TwoPrograms(AgentTest):
             """,
     }
 
+    def test_a_request_that_was_given_up_on(self):
+        self.write("slow.py", SERVER.replace('return "hello " + name', '__import__("time").sleep(0.6); return name').replace("http.server.HTTPServer", "http.server.ThreadingHTTPServer"))  # fmt: skip
+        self.write("retry.js", """
+            const fs = require('fs');
+            async function call(url) {
+              for (let i = 0; i < 3; i++) {
+                try { return await (await fetch(url, { signal: AbortSignal.timeout(200) })).text(); } catch {}
+              }
+            }
+            const go = () => fs.existsSync('port.txt') ? call(`http://127.0.0.1:${fs.readFileSync('port.txt', 'utf8')}/ana`) : setTimeout(go, 50);
+            setTimeout(go, 1000);
+            setTimeout(() => {}, 60000);
+            """)  # fmt: skip
+        out = self.ask("record", "--for", "6", "python", "slow.py", "+", "node", "retry.js")
+        self.check(out, "SENT MORE THAN ONCE", "call() retry.js:2 sent GET /ana to program slow.py 3 times in one call")
+        self.check(self.ask("show", "request", "call"), "given up on", "isn't recorded")
+
+    def test_the_same_work_again(self):
+        self.write("again.js", """
+            async function ask(from) { await new Promise((r) => setTimeout(r, 15)); return from; }
+            async function main() { for (let i = 0; i < 20; i++) await ask(i % 2 ? 'EUR' : 'USD'); }
+            main();
+            """)  # fmt: skip
+        self.assertIn(
+            "ask() again.js:1 did its work 20 times for only 2 different inputs", self.ask("record", "again.js")
+        )
+
     def test_time_behind_a_promise(self):
         self.write("wait.js", """
             const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -335,6 +384,17 @@ class Memory(AgentTest):
         self.check(out, "MEMORY PROBLEMS", "main() main.c:5", "allocated in make() main.c:2")
         self.assertEqual("main.c:5", self.data("show", "memory")["problems"][0]["at"])
         self.assertEqual(before, self.everything())
+
+    def test_every_problem_is_compared(self):
+        """Two of the same kind in one function are two problems."""
+        text = "#include <stdlib.h>\nvolatile int s;\nint main(void) {\n  int *a = malloc(4);\n  free(a);\n  s = a[0];\n  s += *a;\n  return 0;\n}\n"
+        self.write("main.c", text)
+        self.ask("record", "cc", "main.c", "-o", "app", "then", "./app", code=1)
+        found = len(self.data("show", "memory")["problems"])
+        self.write("main.c", text.replace("  free(a);\n", ""))
+        self.ask("record", "cc", "main.c", "-o", "app", "then", "./app", code=None)
+        kinds = [c["kind"] for c in self.data("compare", "1", "2")["changes"]]
+        self.assertEqual((2, 2), (found, kinds.count("memory problem gone")))
 
 
 class Words(unittest.TestCase):

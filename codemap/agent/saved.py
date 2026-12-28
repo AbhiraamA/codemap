@@ -70,10 +70,19 @@ class Collector:
             elif s.kind == "yields":
                 self.yields[c] += 1
                 self.ends[c] = ("yields", s.data)
+            elif s.kind == "gives back" and self.yields[c]:
+                pass  # its last value says more than the None it ends with
             elif s.kind in ("gives back", "fails"):
                 self.ends[c] = (s.kind, s.data)
                 if s.kind == "fails" and len(self.failed) < FAILED:
                     self.failed.append(c)
+
+    def run_of(self, p):
+        """Which of the commands this process belongs to. A very quick one is gone before the feed can ask."""
+        if p.get("run") is not None:
+            return p["run"]
+        pids = [r["proc"].pid for r in self.feed.runs]
+        return next((pids.index(x) for x in (p.get("pid"), p.get("ppid")) if x in pids), 0 if len(pids) == 1 else None)
 
     def data(self, **about):
         """Everything worth keeping, as plain lists."""
@@ -121,7 +130,7 @@ class Collector:
         return dict(
             about,
             programs={
-                k: dict(name=p["name"], lang=p["lang"], ports=sorted(p["ports"]), run=p.get("run"), page=bool(p.get("page")))
+                k: dict(name=p["name"], lang=p["lang"], ports=sorted(p["ports"]), run=self.run_of(p), page=bool(p.get("page")))
                 for k, p in feed.procs.items()
             },
             targets=[[i, list(feed.target(info))] for info, i in list(fns.items()) if info[0] == "@"],
@@ -167,6 +176,13 @@ class Times(Timing):
         self.whole = {  # function -> about how long was spent right in it, in all its calls
             i: own / n * max(n, run.seen[i]) for i, (n, own) in self.own.items() if i in self.usual
         }
+        # Describing a call takes time too, so estimates come out too high. All together can't be more than there was.
+        self.guesses = {i for i in self.whole if run.seen[i] > self.own[i][0]}
+        real = sum(c.end - c.start for c in self.requests + list(self.inside.values()))
+        guessed = sum(self.whole[i] for i in self.guesses)
+        room = max(0.0, real - sum(t for i, t in self.whole.items() if i not in self.guesses))
+        for i in self.guesses if guessed > room else ():
+            self.whole[i] *= room / guessed
 
     def below(self, c):
         """What a call set off. What a generator did counts as done by whoever took its values."""
@@ -189,7 +205,9 @@ class Times(Timing):
         for k in c.kids:
             if k.yields:
                 out += self.hidden(k)
-        return out
+        guess = sum(t for _, _, t in out)
+        room = max(0.0, c.end - c.start - self.busy(c)) if c.end is not None else guess
+        return [(i, n, t * room / guess) for i, n, t in out] if guess > room else out
 
     def span(self, c):
         """From its start until what it set off is over: a function that hands back a promise is done long before that."""
@@ -202,15 +220,19 @@ class Times(Timing):
                 self.spans[c] = s[0], max([s[1]] + ends)
         return self.spans[c]
 
-    def alone(self, c):
-        if c.yields:
-            return 0.0
+    def busy(self, c):
+        """How long something it set off, and that was described, was going on."""
         busy, reach = 0.0, c.start
         for a, b in sorted(filter(None, map(self.span, self.below(c)))):
             a, b = max(a, reach), min(b, c.end)
             if b > a:
                 busy, reach = busy + b - a, b
-        return max(0.0, c.end - c.start - busy - sum(t for _, _, t in self.hidden(c)))
+        return busy
+
+    def alone(self, c):
+        if c.yields:
+            return 0.0
+        return max(0.0, c.end - c.start - self.busy(c) - sum(t for _, _, t in self.hidden(c)))
 
     def name(self, c):
         # A mark goes before what's outside, as on the live screen: Timing takes the first two characters off.

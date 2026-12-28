@@ -32,6 +32,8 @@ def outcome(c):
         return "FAILED" + (" with " + safe(c.gave, 100) if c.gave else "")
     if c.how == "yields" or c.yields:
         return "yielded %s, last %s" % (plural(c.yields, "time"), safe(c.gave, 160))
+    if c.how and not c.gave:
+        return "returned"
     return "-> " + safe(c.gave, 160) if c.how else "didn't finish" if c.end is None else "ended"
 
 
@@ -154,11 +156,11 @@ def as_data(r, p):
 
 
 # ── what's slow ──
-def path_rows(r, c, depth=0, out=None, whole=None):
+def path_rows(r, c, depth=0, out=None, whole=None, window=None):
     """Down the steps that took the time, from one call: [(depth, call, times, time, time right there, estimated?)].
     Steps under a tenth of the whole are left out."""
     t, out = r.times, [] if out is None else out
-    whole = whole or max(c.end - c.start, 1e-9)
+    whole, window = whole or max(c.end - c.start, 1e-9), window or lasted(t, c)
     if not out or out[-1][1] is not c:
         out.append((depth, c, 1, c.end - c.start, t.alone(c), False))
     groups = OrderedDict()
@@ -168,18 +170,81 @@ def path_rows(r, c, depth=0, out=None, whole=None):
     more = {info: (n, spent) for info, n, spent in t.hidden(c)}
     for info in list(groups) + [i for i in more if i not in groups]:
         ks, (extra, guess) = groups.get(info, []), more.get(info, (0, 0.0))
-        n, spent = round(len(ks) + extra), sum(b - a for a, b in map(t.span, ks)) + guess
+        n, spent = round(len(ks) + extra), covered(map(t.span, ks), window) + guess
         if spent < whole * 0.1 or len(out) > 18:
             continue
         inner = list(filter(None, (t.inside.get(k) if k.info[0] == "@" else k for k in ks))) or [usual_call(r, info)]
         if extra:
             like = usual_call(r, info)
-            out.append((depth + 1, like, n, spent, t.alone(like) * n, True))
+            out.append((depth + 1, like, n, spent, min(spent, t.alone(like) * n), True))
         else:
             like = max(inner, key=lambda k: t.span(k)[1] - t.span(k)[0])
             out.append((depth + 1, like, n, spent, sum(map(t.alone, inner)), False))
-        path_rows(r, like, depth + 1, out, whole / n)
+        alone = window[0], min(window[1], t.span(like)[1])
+        path_rows(r, like, depth + 1, out, whole / n, alone if n == 1 else None)
     return out
+
+
+def lasted(t, c):
+    """From start to end, or until its work was over if it only handed back a promise."""
+    a, b = t.span(c)
+    return (a, b) if c.end - a < 0.1 * (b - a) else (a, c.end)
+
+
+def covered(spans, window):
+    """How much of this window they fill. What went on after it, or at the same time, doesn't count twice."""
+    total, reach = 0.0, window[0]
+    for a, b in sorted(spans):
+        a, b = max(a, reach), min(b, window[1])
+        if b > a:
+            total, reach = total + b - a, b
+    return total
+
+
+CUT = re.compile(r"…|\d+ (items|keys)[)\]}]|\d+ bytes")
+
+
+def repeats(r, rows):
+    """Work done again and again for the same input, among the slow steps."""
+    out = []
+    for info in OrderedDict.fromkeys(x[1].info for x in rows if x[1].info[0] != "@"):
+        calls = [c for c in r.calls.values() if c.info == info and c.end is not None]
+        kinds = {c.given for c in calls}
+        spent = sum(map(r.times.alone, calls))
+        if len(calls) >= 10 and len(kinds) * 3 <= len(calls) and spent > 0.05 * sum(r.times.whole.values()):
+            if all(kinds) and not any(map(CUT.search, kinds)):
+                what = "%s different inputs" % len(kinds) if len(kinds) > 1 else "one input"
+                out.append("%s did its work %d times for only %s: %s. Could it remember the answer, or does a cache in front of it never hit?" % (r.label(info), len(calls), what, ms(spent)))  # fmt: skip
+    return out
+
+
+def uneven(r, only=None):
+    """[calls that were given the same but ended differently]: one call for each way it ended."""
+    kinds = OrderedDict()
+    for c in r.calls.values():
+        if c.info[0] != "@" and c.how in ("gives back", "fails") and c.given and only in (None, c.info):
+            if not CUT.search(c.given) and "•••" not in c.given:
+                kinds.setdefault((c.info, c.given), OrderedDict()).setdefault((c.how, c.gave), c)
+    return [list(ends.values()) for ends in kinds.values() if len(ends) > 1]
+
+
+def sent_again(r):
+    """Requests that one call sent several times to a program of this run. A caught timeout doesn't show as an error."""
+    kinds = OrderedDict()
+    for c in r.calls.values():
+        if c.info[0] == "@" and c.parent and r.target(c.info)[0] == "thread" and REQUEST.search(c.given):
+            kinds.setdefault((c.parent.info, c.info, c.given), Counter())[c.parent.id] += 1
+    rows = []
+    for (by, to, what), n in kinds.items():
+        many = [i for i, k in n.items() if k > 1]
+        if many:
+            rows.append("%s sent %s to %s %d times in one call, in %s: %s show %d request %d" % (r.label(by), safe(what), r.other(to), max(n.values()), plural(len(many), "call"), me(), r.number, many[0]))  # fmt: skip
+    return rows
+
+
+def uneven_row(r, cs):
+    more = ", and %d more" % (len(cs) - 3) if len(cs) > 3 else ""
+    return "%s %s: %s%s" % (r.label(cs[0].info), called(cs[0]), ", then ".join("%s (call %d)" % (outcome(c), c.id) for c in cs[:3]), more)  # fmt: skip
 
 
 def usual_call(r, info):
@@ -197,14 +262,16 @@ def slow(r, _=None, short=False):
     many = Counter(c.info for c in t.requests)
     top = list(shown.values())[: 1 if short else 2]
     for c in top:
-        rows = path_rows(r, c)
+        rows = path_rows(r, c)[: 8 if short else 99]
         a.rows.append("Slowest: %s%s took %s%s" % (r.label(c.info), " " + asked(r, c) if asked(r, c) else "", took(c), " (ran %d times)" % many[c.info] if many[c.info] > 1 else ""))  # fmt: skip
         steps = []
-        for depth, x, n, total, own, guess in rows[: 8 if short else 99]:
-            a.rows.append("  %s%s%s  %s%s, %s of it right there%s%s" % ("  " * depth, r.label(x.info), " ×%s" % format(n, ",") if n > 1 else "", "about " if guess else "", ms(total), ms(own), "  " + called(x) if x.given and n == 1 else "", ". Below: one of them" if n > 1 and x.kids else ""))  # fmt: skip
+        for i, (depth, x, n, total, own, guess) in enumerate(rows):
+            a.rows.append("  %s%s%s  %s%s, %s of it right there%s%s" % ("  " * depth, r.label(x.info), " ×%s" % format(n, ",") if n > 1 else "", "about " if guess else "", ms(total), ms(own), "  " + called(x) if x.given and n == 1 else "", ". Below: one of them" if n > 1 and rows[i + 1 : i + 2] and rows[i + 1][0] > depth else ""))  # fmt: skip
             steps.append(dict(depth=depth, function=name(x.info), at=r.where(x.info), times=n, seconds=round(total, 6), own_seconds=round(own, 6), estimated=guess, call=x.id))  # fmt: skip
         a.data["slowest"].append(dict(about(r, c), steps=steps))
-        for tip in t.tips(c, max(c.end - c.start, 1e-9))[: 2 if short else 4]:
+        tips = [x for x in t.tips(c, max(c.end - c.start, 1e-9)) if " times inside one " not in x]  # ×N says that
+        tips = list({x.split(" is right inside ")[-1]: x for x in reversed(tips)}.values())[::-1]  # once for each
+        for tip in (repeats(r, rows) + tips)[: 2 if short else 4]:
             a.rows.append("  * " + tip)
             a.data["tips"].append(tip)
         if not short:
@@ -267,6 +334,8 @@ def stored(r, which=None, short=False):
             c = cs[-1]
             a.rows.append("    %s%s  by %s" % (safe(c.given), " ×%d" % len(cs) if len(cs) > 1 else "", r.label(who)))
             items.append(dict(what=safe(c.given), times=len(cs), by=name(who), at=r.where(who), call=c.parent.id if c.parent else None))  # fmt: skip
+        if len(events) < sum(n.values()):
+            a.rows.append("    (%s of these described, the rest only counted)" % format(len(events), ","))
         hidden = len(by) - len(items)
         if hidden > 0:
             a.rows.append("    and %s: %s show %d stored %s" % (plural(hidden, "other way") if hidden == 1 else "%d other ways" % hidden, me(), r.number, quoted(info[3])))  # fmt: skip
@@ -304,6 +373,10 @@ def memory(r, _=None, short=False):
         a.rows.append("No memory problem was found." if r.checked else "Memory wasn't checked in this run.")
     for info, made, total, live, left in sorted(r.held, key=lambda h: (-h[4], -h[2])):
         a.rows.append("%s: %s in %s, still held at the end: %s" % (r.label(info), size(total), plural(made, "allocation"), size(left) + " in " + plural(live, "block") if live else "nothing"))  # fmt: skip
+        if live and not a.after:
+            a.after.append(
+                "What a library allocated counts for the function here that called it, like the buffer behind printf."
+            )
         a.data["held"].append(dict(function=name(info), at=r.where(info), allocations=made, bytes=total, blocks_left=live, bytes_left=left))  # fmt: skip
     return a
 
@@ -361,11 +434,15 @@ def function(r, q):
     for c in calls:
         same.setdefault((c.given, c.how, c.gave, c.by), []).append(c)
     groups = sorted(same.values(), key=lambda cs: (cs[0].how != "fails", cs[0].id))
-    a.before.append("Calls, those that failed first. The same call again is one line. Inside one: %s show %d request <call>" % (me(), r.number))  # fmt: skip
+    odd = uneven(r, info)
+    for cs in odd[:5]:
+        a.before.append("SAME INPUT, DIFFERENT RESULT: " + uneven_row(r, cs))
+    a.data["same_input_different_result"] = [[about(r, c) for c in cs[:3]] for cs in odd[:5]]
+    a.before.append("Calls, those that failed first. Calls that look the same share a line. Inside one: %s show %d request <call>" % (me(), r.number))  # fmt: skip
     for cs in groups:
         c = max(cs, key=lambda c: (c.end or 0) - c.start)
         by = "" if len(callers) < 2 or not c.by else "  by %s" % r.label(c.by)
-        a.rows.append("  call %d%s: %s %s  %s%s" % (c.id, " and %d more" % (len(cs) - 1) if len(cs) > 1 else "", called(c), outcome(c), ("at most " if len(cs) > 1 else "") + took(c), by))  # fmt: skip
+        a.rows.append("  call %d%s: %s %s  %s%s" % (c.id, " and %d %s" % (len(cs) - 1, "that look the same, shortened" if CUT.search(c.given + c.gave) else "more") if len(cs) > 1 else "", called(c), outcome(c), ("at most " if len(cs) > 1 else "") + took(c), by))  # fmt: skip
         a.data["calls"].append(dict(about(r, c), times=len(cs)))
     return a
 
@@ -400,7 +477,7 @@ def requests(r):
     kinds = OrderedDict()
     for c in sorted((c for c in r.times.requests), key=lambda c: c.start):
         kinds.setdefault((c.info, asked(r, c), c.how, c.given if not asked(r, c) else ""), []).append(c)
-    a.before.append("Each line is a piece of work that nothing else I followed had started. All of one: %s show %d request <call>" % (me(), r.number))  # fmt: skip
+    a.before.append("Each line is a piece of work that I couldn't link to anything that started it. All of one: %s show %d request <call>" % (me(), r.number))  # fmt: skip
     for (info, what, _, _), cs in kinds.items():
         c = max(cs, key=lambda c: c.end - c.start)
         a.rows.append("  call %d%s: %s %s %s  %s  in %s" % (c.id, " and %d more" % (len(cs) - 1) if len(cs) > 1 else "", r.label(info), what or called(c), outcome(c), took(c), safe(r.procs[c.thread]["name"])))  # fmt: skip
@@ -424,20 +501,20 @@ def request(r, which=None, most=80):
             raise SystemExit("There's no call %s in run %d. The calls: %s show %d request" % (which, r.number, me(), r.number))  # fmt: skip
     else:
         fits = [c for c in r.times.requests if which.lower() in (asked(r, c) + " " + c.info[2]).lower()]
+        fits = fits or [c for c in r.calls.values() if c.info[0] != "@" and which.lower() in c.info[2].lower()]
         if not fits:
             raise SystemExit("No request in run %d fits '%s'. The list: %s show %d request" % (r.number, safe(which), me(), r.number))  # fmt: skip
-        top = max(fits, key=lambda c: c.end - c.start)
+        top = max(fits, key=lambda c: c.end - c.start if c.end is not None else 0)
     sent = r.times.inside.get(top)
     a = Answer("From start to finish: %s in run %d" % (r.label(top.info), r.number), key="steps")
     a.data["steps"] = []
     if top.by:
         a.before.append("Called by %s%s" % (r.label(top.by), " (call %d)" % top.parent.id if top.parent else ""))
-    # Go one level deeper for as long as it fits.
-    lines = steps(r, sent or top, 1)
-    for deep in range(2, 60):
+    # Everything, if it fits. If not, fold steps that are alike and go as deep as fits.
+    lines = steps(r, sent or top, 60, 10**9, most) or steps(r, sent or top, 1)
+    for deep in range(2, 60) if len(lines) == 1 or any(x[2] for x in lines) else ():
         more = steps(r, sent or top, deep)
-        if len(more) > most or len(more) == len(lines) and not any(x[2] for x in more):
-            lines = more if len(more) <= most else lines
+        if len(more) > most:
             break
         lines = more
     for depth, text, hidden, c, n in lines:
@@ -447,8 +524,9 @@ def request(r, which=None, most=80):
     return a
 
 
-def steps(r, top, deep):
-    """[(depth, text, steps hidden below it, call, how many like it)]"""
+def steps(r, top, deep, alike=3, most=10**9):
+    """[(depth, text, steps hidden below it, call, how many like it)], in the order they began.
+    More than `alike` of a kind are folded. Empty if there would be more than `most`."""
     out, begin = [], top.start
 
     def below(c):
@@ -465,6 +543,10 @@ def steps(r, top, deep):
         when = "+%s " % ms(max(0, c.start - begin)) if depth else ""
         if c.info[0] == "@":
             text = "%s%s %s" % (when, safe(c.given), ("in " if is_store(c) else "to ") + r.other(c.info))
+            other = r.times.inside.get(c)
+            later = [k.start for k in c.parent.kids if k.start > c.start] if c.parent else []
+            if other and later and min(later) < other.end - 0.001:
+                text += " (no answer yet when the next step began: given up on, or sent side by side)"
             if c in r.times.guessed:
                 text += " (which request this led to is my best guess)"
         else:
@@ -476,20 +558,31 @@ def steps(r, top, deep):
         other = r.times.inside.get(c)
         if other:
             walk(other, depth + 1)
-        groups = OrderedDict()
+        kinds = OrderedDict()
         for k in c.kids:
-            groups.setdefault((k.info, k.how == "fails", k.given if k.info[0] == "@" else ""), []).append(k)
-        for ks in sorted(groups.values(), key=lambda ks: ks[0].start):
-            for k in ks[:3] if len(ks) <= 3 else ks[:2]:
+            kinds.setdefault((k.info, k.how == "fails", k.given if k.info[0] == "@" else ""), []).append(k)
+        folded = {ks[2]: ks[2:] for ks in kinds.values() if len(ks) > alike}
+        gone = {k for ks in folded.values() for k in ks}
+        for k in sorted(c.kids, key=lambda k: k.start):
+            if len(out) > most:
+                return
+            if k not in gone:
                 walk(k, depth + 1)
-            if len(ks) > 3:
-                rest = ks[2:]
-                spent = [k.end - k.start for k in rest if k.end is not None]
-                more = "… and %d more like it%s: %s show %d function %s" % (len(rest), ", %s in all" % ms(sum(spent)) if spent and ks[0].info[0] != "@" else "", me(), r.number, quoted(r.where(ks[0].info))) if ks[0].info[0] != "@" else "… and %d more like it" % len(rest)  # fmt: skip
-                out.append((depth + 1, more, 0, rest[0], len(rest)))
+            elif k in folded:
+                rest = folded[k]
+                text = "… and %d more like it" % len(rest)
+                if k.info[0] != "@":
+                    spent = sum(x.end - x.start for x in rest if x.end is not None)
+                    text += ", %s in all: %s show %d function %s" % (ms(spent), me(), r.number, quoted(r.where(k.info)))
+                out.append((depth + 1, text, 0, k, len(rest)))
+        fast = [(i, n) for i, n in r.times.counted.get(c.info, ()) if n - sum(1 for k in c.kids if k.info == i) >= 1]
+        for i, n in fast[:3]:
+            seen = sum(1 for k in c.kids if k.info == i)
+            text = "… and about %s calls of %s that were only counted" % (format(round(n - seen), ","), r.label(i))
+            out.append((depth + 1, text, 0, c, round(n - seen)))
 
     walk(top, 0)
-    return out
+    return out if len(out) <= most else []
 
 
 # ── what it printed, and what wasn't recorded ──
@@ -515,16 +608,22 @@ def gaps(r, topic=None, only=None):
         fast.sort(key=lambda f: -f[0])
         n = sum(described(r)[i] for _, i in fast)
         out.append(
-            "Calls that repeat very fast are counted, not described: their values and what they stored are missing, and their time is estimated (%s described of %s). %s"
+            "Calls that repeat very fast are counted, not described: their values and what they stored are missing, and their time is estimated (%s described of the %s calls of these functions). %s"
             % (format(n, ","), format(sum(f[0] for f in fast), ","), "; ".join("%s ×%s" % (r.label(i), format(n, ",")) for n, i in fast[:4]) + (" and %d more functions" % (len(fast) - 4) if len(fast) > 4 else ""))
         )  # fmt: skip
     if topic == "slow" and any(c.yields for c in r.calls.values()):
         out.append(
             "A generator is open while its caller works, so it isn't timed: its own work counts as its caller's."
         )
+    always = []
     for g in r.data["gaps"]:
         if topic is None or topic in g["about"]:
-            out.append(safe(g["text"], 400))
+            if topic and g["short"]:
+                always.append(g["short"])
+            else:
+                out.append(safe(g["text"], 400))
+    if always:
+        out.append("As always: %s. In full: %s show %d gaps" % ("; ".join(always), me(), r.number))
     return out
 
 
@@ -577,6 +676,15 @@ def summary(r, _=None):
         parts.append(("MEMORY PROBLEMS", ["None found."], "memory" if r.held else None))
     elif r.checked:
         parts.append(("THREAD PROBLEMS", ["None found."], None))
+    again = sent_again(r)
+    if again:
+        parts.append(("SENT MORE THAN ONCE from one call (trying again, or a loop)", again[:4], None))
+    a.data["sent_more_than_once"] = again[:4]
+    odd = uneven(r)
+    if odd:
+        rows = [uneven_row(r, cs) for cs in odd[:4]] + (["and %d more" % (len(odd) - 4)] if len(odd) > 4 else [])
+        parts.append(("SAME INPUT, DIFFERENT RESULT (fine if it depends on more than its input, like self or a file)", rows, None))  # fmt: skip
+    a.data["same_input_different_result"] = [[about(r, c) for c in cs[:3]] for cs in odd[:4]]
     quick = slow(r, short=True)
     if own:
         parts.append(("SLOWEST PATH", quick.rows or ["No call finished."], "slow"))

@@ -3,7 +3,7 @@
 from collections import Counter, OrderedDict
 
 from ..ui import ms, plural
-from .answers import Answer, called, failures, gaps, name, outcome, printed, problem
+from .answers import CUT, Answer, called, failures, gaps, name, outcome, printed, problem
 from .runs import me
 from .saved import safe
 
@@ -47,7 +47,15 @@ def compare(a, b):
     part("ERRORS STILL THERE", [say(b, s) for s in still], "error still there", [fact(b, s) for s in still])
 
     # memory
-    ps = lambda r: {(p["kind"], p["title"], p["fn"] and p["fn"][::2]): p for p in r.problems}
+    def ps(r):
+        """The second of a kind in one function gets a number: its line can't tell it apart after an edit."""
+        out, many = OrderedDict(), Counter()
+        for p in r.problems:
+            key = p["kind"], p["title"], p["fn"] and p["fn"][::2]
+            many[key] += 1
+            out[key + (many[key],)] = p
+        return out
+
     old, new = ps(a), ps(b)
     for title, kind, r, left in (
         ("MEMORY PROBLEMS GONE", "memory problem gone", a, [p for k, p in old.items() if k not in new]),
@@ -60,7 +68,7 @@ def compare(a, b):
     fa, fb = by_name(a), by_name(b)
     ra, rb = results(a), results(b)
     rows, facts = [], []
-    for key in rb:
+    for key in sorted(rb, key=lambda k: bool(CUT.search(k[2]))):  # those that surely had the same input first
         if key in ra and set(ra[key]) != set(rb[key]):
             was, now = ra[key], rb[key]
             c = next(x for k, x in now.items() if k not in was) if set(now) - set(was) else next(iter(now.values()))
@@ -68,10 +76,11 @@ def compare(a, b):
             after = "; ".join(OrderedDict.fromkeys(outcome(x) for x in list(now.values())[:3]))
             if before == after:
                 continue
-            rows.append("%s %s: was %s, now %s" % (b.label(c.info), called(c), before.replace("-> ", ""), after.replace("-> ", "")))  # fmt: skip
-            facts.append(dict(function=name(c.info), at=b.where(c.info), given=safe(c.given), before=before, after=after, call=c.id))  # fmt: skip
+            unsure = " (its input was shortened, so it may not be the same)" if CUT.search(c.given) else ""
+            rows.append("%s %s: was %s, now %s%s" % (b.label(c.info), called(c), before.replace("-> ", ""), after.replace("-> ", ""), unsure))  # fmt: skip
+            facts.append(dict(function=name(c.info), at=b.where(c.info), given=safe(c.given), input_shortened=bool(unsure), before=before.replace("-> ", ""), after=after.replace("-> ", ""), call=c.id))  # fmt: skip
     part(
-        "GAVE BACK SOMETHING ELSE FOR THE SAME INPUT (as far as shown: values are shortened, and self isn't included)",
+        "GAVE BACK SOMETHING ELSE FOR THE SAME INPUT (self isn't shown, so it can be the reason)",
         rows,
         "result",
         facts,
@@ -112,10 +121,20 @@ def compare(a, b):
     for k in fb:
         if k in fa and fa[k] in ta and fb[k] in tb:
             x, y = ta[fa[k]], tb[fb[k]]
-            if abs(x - y) > WORTH and max(x, y) > SLOWER * min(x, y):
-                rows.append((abs(x - y), "%s %s -> %s, %s" % (b.label(fb[k]), ms(x), ms(y), "FASTER" if y < x else "SLOWER")))  # fmt: skip
-                facts.append(dict(function=name(fb[k]), at=b.where(fb[k]), own_seconds=[round(x, 6), round(y, 6)]))
+            guess = fa[k] in a.times.guesses or fb[k] in b.times.guesses
+            if abs(x - y) > max(WORTH, 0.02 * max(whole)) and max(x, y) > (2 * SLOWER if guess else SLOWER) * min(x, y):
+                rows.append((abs(x - y), "%s %s%s -> %s, %s" % (b.label(fb[k]), "about " if guess else "", ms(x), ms(y), "FASTER" if y < x else "SLOWER")))  # fmt: skip
+                facts.append(
+                    dict(
+                        function=name(fb[k]), at=b.where(fb[k]), own_seconds=[round(x, 6), round(y, 6)], estimated=guess
+                    )
+                )
     part("TIME RIGHT IN EACH FUNCTION (all its calls together)", [x for _, x in sorted(rows, reverse=True)], "time", facts)  # fmt: skip
+
+    if rows and (a.problems or b.problems):
+        ans.rows.append(
+            "  (writing the reports about memory problems took time too, so less time may only mean fewer reports)"
+        )
 
     # printed
     pa, pb = printed(a), printed(b)
@@ -129,7 +148,7 @@ def compare(a, b):
     if not ans.rows:
         ans.rows.append("Nothing changed that I can see: the same functions ran as often, with the same results.")
     ans.data["not_recorded"] = [safe(g) for g in OrderedDict.fromkeys(gaps(a, "compare") + gaps(b, "compare"))]
-    ans.after.append("Times differ a little from run to run; I left out changes under %d ms or %.1f times." % (WORTH * 1000, SLOWER))  # fmt: skip
+    ans.after.append("Times differ a little from run to run, so small changes are left out.")  # fmt: skip
     if counted(a) or counted(b):
         ans.after.append("Calls that repeat very fast are only counted, so their results aren't compared.")
     return ans
