@@ -145,8 +145,8 @@ How this was tested:
 - **Watched programs run slower,** so use the times to compare steps, not as exact speeds.
 - **It can't see** scripts in pages served by Flask, Django or Express, or Rust crates marked `no_std`.
 - **Web pages:** following a Vite page needs Node 22.15 or newer (23.5 for version 23). With an older one your app still runs, but the page isn't followed.
-- **Safari** can drop the first letter typed into a page that has just loaded. In automated tests that happened in 6 of 120 tries with codemap and 1 of 120 without, and never when typing began a second after loading.
-- **Elixir and Erlang:** if a program stops itself with `halt`, codemap can miss what ran just before. Recording also uses some of the Erlang VM's memory, so a test that measures the VM's total memory can fail.
+- **Safari** can drop the first letter typed into a box on a page that has just loaded. In automated tests that happened in 6 of 120 tries with codemap and 1 of 120 without, and never when typing began a second after loading.
+- **Elixir and Erlang:** if a program stops itself with `halt`, codemap can miss what ran just before. If the computer is very busy, codemap can't always tell which function started a process or sent it a message, and then it leaves that link out instead of guessing. Recording also uses some of the Erlang VM's memory, so a test that measures the VM's total memory can fail.
 - **R** programs run much slower while they're watched.
 - **Kotlin** is followed in Gradle projects and single files, not Maven or Android. In multiplatform projects, only the JVM parts are.
 - **On Windows,** the map, Python and Node work directly. The automated tests there check printed output, and nobody has tried the moving screens yet. C, C++, C#, Rust, Go, Java and Kotlin need [WSL](https://learn.microsoft.com/windows/wsl/install). Watching R, Elixir, Erlang and web pages hasn't been tested on Windows.

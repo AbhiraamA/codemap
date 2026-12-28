@@ -21,13 +21,19 @@
 -define(LARGE, 3000).          % pieces in a value, before that function's values are no longer sent to us
 -define(MEMORY, 48 * 1024 * 1024).   % words this process may use before the machine ends it
 -define(BYTES, 400000000).     % and the most memory it may use with what's waiting for it, before everything pauses
+-define(HELD, 200000).         % pieces in the events we hold back until we know who's behind them
 -define(FLAGS, [call, return_to, arity, procs, send, monotonic_timestamp]).
 
 -record(s, {session, dir, root, skip, out, buffer = [], size = 0, said = #{}, lang = unknown,
             mods = #{}, fns = #{}, count = 0, next = 0, window = 0, used = #{}, missed = #{}, events = #{},
-            cold = #{}, pids = #{}, waiting = #{}, guard, offset, parents = #{}, ending = [], ahead = #{}, seen = #{}, deaf, script = false, told = #{}, gaps = false}).
+            cold = #{}, pids = #{}, waiting = #{}, guard, offset, parents = #{}, ending = [], ahead = #{}, seen = #{}, deaf, script = false, told = #{}, gaps = false,
+            held = #{}, weight = 0, turn = 0, asked = none, behind = #{}, sure = true, all_in = false, wanted = #{}, idle = 0}).
+%% A process whose events wait for one of another process. See "who came first" below.
+-record(held_, {key, from, turn, since, weight = 0, events = []}).
 %% A process of yours. stack: [{Mfa, FnNumber, Call | null, Caller, has its own ending | tail, Message call | none}]
--record(p, {stack = [], by = none, group = none, open = none, quiet = 0}).
+%% quiet: how many messages it sent outside your code, or muted_ if we've stopped listening to those. was: the last few
+%% moments when it went into or out of a function, and where that left it: [{Time, {Call, FnNumber}}]
+-record(p, {stack = [], by = none, group = none, open = none, quiet = 0, was = []}).
 
 start_() ->
     case {os:getenv("CODEMAP_LIVE"), whereis(?MODULE)} of
@@ -81,12 +87,14 @@ listen_(#s{session = T}, Pid) -> catch erts_internal:trace(T, Pid, true, [send, 
 mute_(#s{session = T}, Pid) -> catch erts_internal:trace(T, Pid, false, [send]).
 
 %% Which messages between processes we want to hear about. Printing, loading code and answers aren't among them.
+%% Of a question to a server only who asks it matters, so one that could be large isn't copied to us.
 sends_(S) ->
     Skip = [{['_', '$1'], [{is_tuple, '$1'}, {'>', {tuple_size, '$1'}, 0}, {'=:=', {element, 1, '$1'}, Tag}], [{message, false}]}
-            || Tag <- [io_request, io_reply, code_call, code_server, '$gen_call', 'DOWN', 'EXIT', write, reply, ack]],
+            || Tag <- [io_request, io_reply, code_call, code_server, 'DOWN', 'EXIT', write, reply, ack]],
     Answer = {['_', '$1'], [{is_tuple, '$1'}, {'>', {tuple_size, '$1'}, 0},
               {'orelse', {is_reference, {element, 1, '$1'}}, {is_list, {element, 1, '$1'}}, {is_pid, {element, 1, '$1'}}}], [{message, false}]},
-    Ms = Skip ++ [Answer, {'_', [], []}],
+    Asked = [{['_', {'$gen_call', '_', '$1'}], [little_('$1')], []}, {['_', {'$gen_call', '_', '_'}], [], [{message, false}]}],
+    Ms = Skip ++ Asked ++ [Answer, {'_', [], []}],
     erts_internal:trace_pattern(S#s.session, send, Ms, []).
 
 %% ── what to ask for about each call ──
@@ -125,7 +133,7 @@ loop_(S) ->
     after wait_(S) -> loop_(tick_(flush_(S)))
     end.
 
-wait_(#s{size = 0, missed = M, cold = C}) when map_size(M) =:= 0, map_size(C) =:= 0 -> 1000;
+wait_(#s{size = 0, missed = M, cold = C, held = H}) when map_size(M) =:= 0, map_size(C) =:= 0, map_size(H) =:= 0 -> 1000;
 wait_(#s{size = 0}) -> 100;
 wait_(_) -> 0.
 
@@ -139,7 +147,7 @@ quietly_(M, S) ->
 
 heard_({codemap_, Do, X}, S) -> asked_(Do, X, S);
 heard_(M, S = #s{next = N}) when is_tuple(M), element(1, M) =:= trace_ts ->
-    S1 = event_(M, S#s{next = N + 1}),
+    S1 = hear_(M, S#s{next = N + 1}),
     case N band 255 of
         0 ->
             S2 = tick_(S1),
@@ -149,10 +157,11 @@ heard_(M, S = #s{next = N}) when is_tuple(M), element(1, M) =:= trace_ts ->
             end;
         _ -> S1
     end;
+heard_({trace_delivered, all, Ref}, S = #s{asked = {Ref, Turn}}) -> all_delivered_(Turn, S#s{asked = none});
 heard_({trace_delivered, all, _}, S) ->
-    S1 = flush_(write_("[\"bye\"]", report_(settle_(all_met_(S))))),
+    S1 = flush_(write_("[\"bye\"]", report_(settle_(all_met_(let_go_(S#s{all_in = true})))))),
     [From ! Ref || {From, Ref} <- S1#s.ending],
-    S1#s{ending = []};
+    S1#s{ending = [], all_in = false};
 heard_(_, S) -> S.
 
 asked_(paused_, _, S) -> pause_(S);
@@ -195,7 +204,8 @@ watch_(Us, Session, Ref) ->
         end
     end.
 
-pause_(S) ->                          % stop, throw away what's waiting, only count the busiest functions from now on
+pause_(S0) ->                         % stop, throw away what's waiting, only count the busiest functions from now on
+    S = let_go_(S0),
     processes_(S, false),
     Busy = drop_(#{}, erlang:trace_delivered(all)),
     S1 = lists:foldl(fun meet_/2, S#s{gaps = true}, lists:usort([M || {M, _, _} <- maps:keys(Busy)])),
@@ -203,7 +213,7 @@ pause_(S) ->                          % stop, throw away what's waiting, only co
     S3 = flush_(report_(settle_(S2))),
     S#s.guard ! carry_on_,
     processes_(S3, true),
-    S3#s{pids = maps:map(fun(_, P) -> P#p{stack = [], open = none} end, S3#s.pids), waiting = #{}}.
+    S3#s{pids = maps:map(fun(_, P) -> P#p{stack = [], by = none, open = none, quiet = 0, was = []} end, S3#s.pids), waiting = #{}, behind = #{}}.
 
 meet_(M, S) when is_map_key(M, S#s.mods) -> S;
 meet_(M, S) ->
@@ -257,7 +267,9 @@ tick_(S = #s{window = W}) ->
         Now when Now - W >= 100 ->
             Hot = [Mfa || {Mfa, N} <- maps:to_list(S#s.events), N > ?BUSY],
             S1 = lists:foldl(fun cool_/2, report_(count_cold_(S)), Hot),
-            (flush_(S1))#s{window = Now, used = #{}, events = #{}, waiting = fresh_(S1#s.waiting, Now)};
+            S2 = case [1 || #held_{since = At} <- maps:values(S1#s.held), Now - At > 2000] of [] -> S1; _ -> let_go_(S1) end,
+            (flush_(S2))#s{window = Now, used = #{}, events = #{}, idle = 0, waiting = fresh_(S2#s.waiting, Now),
+                           behind = maps:filter(fun(_, {_, At}) -> Now - At < 5000 end, S2#s.behind)};
         _ -> S
     end.
 
@@ -586,25 +598,125 @@ plain_head_(_) -> none.
 has_default_({'\\\\', _, _}) -> true;
 has_default_(_) -> false.
 
+%% ── who came first ──
+%% The machine hands us what one process did in the right order, but what two processes did can come in any order: a new
+%% process may be heard, and be over, before the function that started it. So whoever starts a process, asks a server
+%% something or tells it something is looked up when *that* process says so, in between its own calls. Until then,
+%% what we hear of the other one is held back. If it never comes (we only listen to some messages), the machine tells us
+%% when all that had happened by now has reached us, and then we go on without it. So nothing waits for long. Whoever
+%% we can't be sure of is left out: a map with a link missing is better than one with a wrong link.
+hear_(E, S = #s{held = Held, wanted = Wanted}) ->
+    Pid = element(2, E),
+    case Held of
+        #{Pid := H} -> hold_(Pid, H, E, S);
+        _ when is_map_key(Pid, Wanted) ->     % so until now they were where they asked it
+            #{Pid := {Server, Key, T}} = Wanted,
+            case element(tuple_size(E), E) > T of
+                true -> hear_now_(E, Pid, known_(Key, Server, top_(process_(Pid, S)), S#s{wanted = maps:remove(Pid, Wanted)}));
+                false -> hear_now_(E, Pid, S)
+            end;
+        _ -> hear_now_(E, Pid, S)
+    end.
+hear_now_(E, Pid, S = #s{held = Held}) ->
+    case Held of
+        #{Pid := H} -> hold_(Pid, H, E, S);
+        _ ->
+            case S#s.sure andalso unknown_(E, S) of
+                false -> event_(E, S);
+                {Key, From} ->
+                    S0 = case Key of {asked_, _} -> S#s{wanted = (S#s.wanted)#{From => {Pid, Key, element(tuple_size(E), E)}}}; _ -> S end,
+                    S1 = #s{turn = Turn} = ask_when_(S0),
+                    hold_(Pid, #held_{key = Key, from = From, turn = Turn, since = erlang:monotonic_time(millisecond)}, E, S1)
+            end
+    end.
+
+hold_(Pid, H, E, S) ->
+    W = case pieces_(E, ?LARGE) of 0 -> 10 * ?LARGE; Left -> ?LARGE - Left end,
+    S1 = S#s{weight = S#s.weight + W, held = (S#s.held)#{Pid => H#held_{weight = H#held_.weight + W, events = [E | H#held_.events]}}},
+    case S1#s.weight > ?HELD of true -> let_go_(S1); false -> S1 end.
+
+%% One question to the machine at a time. What's held from now on needs an answer to a question that's still to be asked.
+ask_when_(S = #s{asked = none, turn = N}) -> S#s{asked = {erlang:trace_delivered(all), N + 1}, turn = N + 1};
+ask_when_(S = #s{asked = {_, N}}) -> S#s{turn = N + 1}.
+
+%% What we'd have to hear first: {what, the process it should come from}
+unknown_({trace_ts, Pid, spawned, By, _, _}, #s{behind = B}) ->
+    By =/= self() andalso node(By) =:= node() andalso not is_map_key({born_, Pid}, B) andalso {{born_, Pid}, By};
+unknown_({trace_ts, Pid, call, Mfa = {M, F, _}, Extra, T}, S) when F =:= handle_call; F =:= handle_cast; F =:= handle_info ->
+    P = process_(Pid, S),
+    Caller = case is_tuple(Extra) andalso element(1, Extra) of false -> undefined; C -> C end,
+    case message_(P, Caller, Mfa) andalso element(2, Extra) of
+        [_, {From, _} = Tag | _] when F =:= handle_call, is_pid(From) ->
+            node(From) =:= node() andalso not is_map_key({asked_, Tag}, S#s.behind) andalso was_in_(From, T, S) =:= unsure_ andalso is_yours_(M, S) andalso {{asked_, Tag}, From};
+        [Msg | _] when F =/= handle_call ->
+            not is_map_key({full_, Pid}, S#s.behind) andalso not lists:keymember(Msg, 1, maps:get(Pid, S#s.waiting, []))
+                andalso is_yours_(M, S) andalso {{told_, Msg}, none};
+        _ -> false
+    end;
+unknown_(_, _) -> false.
+is_yours_(M, S) -> case S#s.mods of #{M := Rel} -> Rel =/= false; _ -> yours_(M, S) =/= false end.
+
+%% Now it's known. Whoever waited for it goes on from there.
+known_(Key, Pid, By, S = #s{behind = B}) ->
+    came_(Pid, Key, S#s{behind = (case map_size(B) < 20000 of true -> B; false -> #{} end)#{Key => {By, erlang:monotonic_time(millisecond)}}}).
+came_(Pid, Key, S) ->
+    case S#s.held of
+        #{Pid := H = #held_{key = Key}} -> again_from_(lists:reverse(H#held_.events), forget_(Pid, H, S));
+        _ -> S
+    end.
+forget_(Pid, H, S) -> S#s{held = maps:remove(Pid, S#s.held), weight = S#s.weight - H#held_.weight, wanted = maps:remove(H#held_.from, S#s.wanted)}.
+again_from_(Events, S) -> lists:foldl(fun(E, A) -> try hear_(E, A) catch _:_ -> A end end, S, Events).
+
+%% It isn't coming. Those who wait for someone who is held back too go after them.
+all_delivered_(Turn, S) ->
+    S1 = (give_up_(fun(#held_{turn = N, from = From}, A) -> N =< Turn andalso not is_map_key(From, A#s.held) end, S#s{all_in = true}))#s{all_in = false},
+    case map_size(S1#s.held) of
+        0 -> S1;
+        _ when S1#s.asked =:= none -> S1#s{asked = {erlang:trace_delivered(all), S1#s.turn}};
+        _ -> S1
+    end.
+let_go_(S = #s{held = H}) when map_size(H) =:= 0 -> S;
+let_go_(S) ->
+    S1 = give_up_(fun(#held_{from = From}, A) -> not is_map_key(From, A#s.held) end, S),
+    S2 = give_up_(fun(_, _) -> true end, S1#s{sure = false}),
+    S2#s{sure = S#s.sure}.
+give_up_(Which, S) ->
+    Order = lists:sort([{H#held_.from =:= none, H#held_.turn, Pid} || {Pid, H} <- maps:to_list(S#s.held)]),
+    lists:foldl(fun({_, Turn, Pid}, A) ->
+        case A#s.held of
+            #{Pid := H = #held_{turn = Turn}} ->
+                case Which(H, A) of
+                    true ->
+                        [First | Rest] = lists:reverse(H#held_.events),
+                        A1 = forget_(Pid, H, A),
+                        again_from_(Rest, try event_(First, A1) catch _:_ -> A1 end);
+                    false -> A
+                end;
+            _ -> A
+        end end, S, Order).
+
 %% ── events ──
 event_({trace_ts, Pid, call, Mfa = {M, _, _}, Extra, T}, S) ->
     case S#s.mods of
         #{M := false} -> S;
-        #{M := _} -> called_now_(Pid, Mfa, Extra, T, S);
+        #{M := _} -> moved_(Pid, T, called_now_(Pid, Mfa, Extra, T, S));
         _ ->
             case yours_(M, S) of
                 false -> meet_(M, S);
-                Rel -> follow_(M, flush_(called_now_(Pid, Mfa, Extra, T, learn_(M, Rel, S))))
+                Rel -> follow_(M, flush_(moved_(Pid, T, called_now_(Pid, Mfa, Extra, T, learn_(M, Rel, S)))))
             end
     end;
-event_({trace_ts, Pid, return_from, Mfa, V, T}, S) -> ended_(Pid, Mfa, <<"gives back">>, V, T, S);
-event_({trace_ts, Pid, exception_from, Mfa, {_, V}, T}, S) -> ended_(Pid, Mfa, <<"fails">>, V, T, S);
-event_({trace_ts, Pid, return_to, Mfa, T}, S) -> back_in_(Pid, Mfa, T, S);
-event_({trace_ts, Pid, spawned, By, Mfa, T}, S) -> born_(Pid, By, Mfa, T, S);
+event_({trace_ts, Pid, return_from, Mfa, V, T}, S) -> moved_(Pid, T, ended_(Pid, Mfa, <<"gives back">>, V, T, S));
+event_({trace_ts, Pid, exception_from, Mfa, {_, V}, T}, S) -> moved_(Pid, T, ended_(Pid, Mfa, <<"fails">>, V, T, S));
+event_({trace_ts, Pid, return_to, Mfa, T}, S) -> moved_(Pid, T, back_in_(Pid, Mfa, T, S));
+event_({trace_ts, Pid, spawn, New, _, _}, S) -> known_({born_, New}, New, top_(process_(Pid, S)), S);
+event_({trace_ts, Pid, spawned, _, Mfa, T}, S) -> born_(Pid, Mfa, T, S);
 event_({trace_ts, Pid, exit, Why, T}, S) -> died_(Pid, Why, T, S);
 event_({trace_ts, Pid, send, Msg, To, T}, S) -> sent_(Pid, Msg, To, T, S);
 event_(_, S) -> S.
 
+moved_(Pid, T, S = #s{pids = Pids}) ->
+    case Pids of #{Pid := P} -> S#s{pids = Pids#{Pid := P#p{was = [{T, top_(P)} | lists:sublist(P#p.was, 15)]}}}; _ -> S end.
 process_(Pid, #s{pids = P}) -> maps:get(Pid, P, #p{}).
 keep_(Pid, P, S) -> S#s{pids = (S#s.pids)#{Pid => P}}.
 
@@ -624,7 +736,7 @@ called_now_(Pid, Mfa = {_, F, _}, Extra, T, S0) ->
     Caller = plain_(From),
     S1 = S0#s{events = more_(Mfa, 1, S0#s.events)},
     P0 = case process_(Pid, S1) of
-        P9 = #p{quiet = Q} when Q >= 40 -> listen_(S1, Pid), P9#p{quiet = 0};      % so it does run your code after all
+        P9 = #p{quiet = muted_} -> listen_(S1, Pid), P9#p{quiet = 0};      % so it does run your code after all
         P9 -> P9
     end,
     {P1, S2} = settle_stack_(P0, Caller, Mfa, T, S1),
@@ -683,39 +795,44 @@ message_(_, {G, _, _}, {_, F, A}) ->
     lists:member({F, A}, [{init, 1}, {handle_call, 3}, {handle_cast, 2}, {handle_info, 2}, {handle_continue, 2}, {handle_event, 2}, {handle_event, 4}, {terminate, 2}]);
 message_(_, _, _) -> false.
 
-%% What two processes do can reach us in either order. If a message is being handled that we haven't heard being sent,
-%% see whether that's waiting for us right now.
-arrived_(Pid, P, Mfa = {_, F, _}, Args = [Msg | _], T, S = #s{waiting = W})
-  when F =:= handle_cast; F =:= handle_info; F =:= handle_continue ->
-    case lists:keymember(Msg, 1, maps:get(Pid, W, [])) orelse too_far_behind_() of
-        true -> arrived_now_(Pid, P, Mfa, Args, T, S);
-        false ->
-            Cast = {'$gen_cast', Msg},
-            receive
-                E = {trace_ts, _, send, Cast, _, _} when F =:= handle_cast -> arrived_now_(Pid, P, Mfa, Args, T, event_(E, S));
-                E = {trace_ts, _, send, Msg, _, _} when F =:= handle_info -> arrived_now_(Pid, P, Mfa, Args, T, event_(E, S))
-            after case F of handle_cast -> 1; _ -> 0 end -> arrived_now_(Pid, P, Mfa, Args, T, S)
-            end
-    end;
-arrived_(Pid, P, Mfa, Args, T, S) -> arrived_now_(Pid, P, Mfa, Args, T, S).
-too_far_behind_() -> {_, L} = process_info(self(), message_queue_len), L > 300.
-
-arrived_now_(Pid, P, {M, F, A}, Args, T, S) ->
-    {From, What, S1} = sender_(F, Args, Pid, P, S),
+arrived_(Pid, P, {M, F, A}, Args, T, S) ->
+    {From, What, S1} = sender_(F, Args, Pid, P, T, S),
     {Id, S2} = number_({process, M}, S1),
     {Call, S3} = begin_call_(From, Id, fun() -> What end, T, S2),
     _ = A,
     {P#p{group = M}, {Call, Id}, {Call, Id}, S3}.
 
-sender_(init, _, _, #p{by = By}, S) -> {none_(By), "starts", S};
-sender_(handle_call, [Msg, {From, _} | _], _, _, S) -> {top_(process_(From, S)), brief_(Msg, S), S};
-sender_(_, [Msg | _], Pid, _, S = #s{waiting = W}) ->
+sender_(init, _, _, #p{by = By}, _, S) -> {none_(By), "starts", S};
+sender_(handle_call, [Msg, {From, _} = Tag | _], _, _, T, S) ->
+    {By, S1} = asker_(Tag, From, T, S),
+    {By, brief_(Msg, S), S1};
+sender_(_, [Msg | _], Pid, _, _, S = #s{waiting = W}) ->
     Queue = maps:get(Pid, W, []),
     case lists:keytake(Msg, 1, Queue) of
         {value, {_, By, _}, Rest} -> {By, brief_(Msg, S), S#s{waiting = case Rest of [] -> maps:remove(Pid, W); _ -> W#{Pid => Rest} end}};
         false -> {{null, -1}, brief_(Msg, S), S}
     end;
-sender_(_, _, _, _, S) -> {{null, -1}, "", S}.
+sender_(_, _, _, _, _, S) -> {{null, -1}, "", S}.
+
+behind_(Key, S = #s{behind = B}) ->
+    case B of
+        #{Key := {By, _}} -> {By, S#s{behind = maps:remove(Key, B)}};
+        _ -> {{null, -1}, S}
+    end.
+
+%% A large question isn't among the messages we hear. But whoever asks waits for the answer, so where they were when the
+%% question arrived is where they asked it.
+asker_(Tag, From, T, S) ->
+    case behind_({asked_, Tag}, S) of
+        {{null, -1}, S1} -> {case was_in_(From, T, S1) of unsure_ -> {null, -1}; Top -> Top end, S1};
+        Found -> Found
+    end.
+%% What a process did reaches us in order. So we're only sure if we've heard something later from them, or everything.
+was_in_(Pid, T, S) ->
+    case (process_(Pid, S))#p.was of
+        [{Last, _} | _] = Was when Last > T; S#s.all_in -> case [Top || {At, Top} <- Was, At =< T] of [Top | _] -> Top; [] -> {null, -1} end;
+        _ -> unsure_
+    end.
 
 none_(none) -> {null, -1};
 none_(X) -> X.
@@ -772,8 +889,9 @@ close_n_(Pid, P, 0, _, S) -> keep_(Pid, P, S);
 close_n_(Pid, P, N, T, S) -> {P1, S1} = close_(P, T, S), close_n_(Pid, P1, N - 1, T, S1).
 
 %% ── processes: who started them, and what they send each other ──
-born_(Pid, By, Mfa, T, S) ->
-    Up = case top_(process_(By, S)) of {null, -1} -> none; X -> X end,
+born_(Pid, Mfa, T, S0) ->
+    {Top, S} = behind_({born_, Pid}, S0),
+    Up = case Top of {null, -1} -> none; X -> X end,
     P = #p{by = Up},
     case origin_(Mfa) of
         {M, F, A} ->
@@ -810,18 +928,29 @@ died_(Pid, Why, T, S) ->
 close_all_(P = #p{stack = []}, _, S) -> {P, S};
 close_all_(P, T, S) -> {P1, S1} = close_(P, T, S), close_all_(P1, T, S1).
 
+sent_(Pid, Msg, To, _, S) when tuple_size(Msg) =:= 3, element(1, Msg) =:= '$gen_call' ->
+    By = top_(process_(Pid, S)),
+    S1 = case where_(To) of undefined -> S; There -> known_({asked_, element(2, Msg)}, There, By, S) end,
+    case By of {null, -1} -> idle_(Pid, S1); _ -> S1 end;
 sent_(Pid, Msg, To, T, S) ->
-    P = process_(Pid, S),
-    case top_(P) of
-        {null, -1} ->
-            Q = P#p.quiet + 1,       % a process that has nothing to do with your code: stop listening to it
-            case Q of 40 -> mute_(S, Pid); _ -> ok end,
-            case S#s.pids of #{Pid := _} -> keep_(Pid, P#p{quiet = Q}, S); _ when Q < 2 -> quiet_(Pid, S); _ -> S end;
+    case top_(process_(Pid, S)) of
+        {null, -1} -> idle_(Pid, S);
         By ->
             case where_(To) of
                 undefined -> S;
                 There -> deliver_(process_(There, S), There, By, Msg, T, S)
             end
+    end.
+
+%% This message has nothing to do with your code. If there's a flood of those, stop listening to who sends them. Only then:
+%% a process may be about to run your code (a script is compiled by the one that runs it), and we'd notice too late.
+idle_(Pid, S0) ->
+    S = S0#s{idle = S0#s.idle + 1},
+    case S#s.pids of
+        #{Pid := #p{quiet = muted_}} -> S;
+        #{Pid := P = #p{quiet = Q}} when Q >= 40, S#s.idle > ?BUSY -> mute_(S, Pid), keep_(Pid, P#p{quiet = muted_}, S);
+        #{Pid := P = #p{quiet = Q}} -> keep_(Pid, P#p{quiet = Q + 1}, S);
+        _ -> quiet_(Pid, S)
     end.
 quiet_(Pid, S) when map_size(S#s.pids) < 20000 -> keep_(Pid, #p{quiet = 1}, S);
 quiet_(_, S) -> S.
@@ -838,8 +967,8 @@ deliver_(_, There, By, Msg, _, S = #s{waiting = W}) when map_size(W) < 2000 ->
     M = case Msg of {'$gen_cast', X} -> X; _ -> Msg end,
     Queue = maps:get(There, W, []),
     case length(Queue) < 100 of
-        true -> S#s{waiting = W#{There => Queue ++ [{M, By, erlang:monotonic_time(millisecond)}]}};
-        false -> S
+        true -> came_(There, {told_, M}, S#s{waiting = W#{There => Queue ++ [{M, By, erlang:monotonic_time(millisecond)}]}});
+        false -> S#s{behind = (S#s.behind)#{{full_, There} => {none, erlang:monotonic_time(millisecond)}}}
     end;
 deliver_(_, _, _, _, _, S) -> S.
 

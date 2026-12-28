@@ -576,6 +576,77 @@ class ElixirLive(ProjectTest):
 
     @live
     @needs("elixir")
+    def test_who_started_or_asked_a_process_in_any_order(self):
+        # The machine can tell us what two processes did in any order. Here the recorder is stopped, given both the
+        # possible orders for processes that don't exist, and then let go, so the bad ones are there every time.
+        self.write("order.exs", """
+            defmodule Order do
+              use GenServer
+              def init(_), do: {:ok, 0}
+              def handle_call(_, _, n), do: {:reply, n, n}
+              def handle_cast(_, n), do: {:noreply, n}
+              for name <- [:starts, :asks, :asks_much, :tells, :next, :child, :lost], do: def(unquote(name)(), do: :ok)
+              def pid(n), do: :erlang.list_to_pid(~c"<0.#{900_000 + n}.0>")
+              def note(pid, what), do: List.to_tuple([:trace_ts, pid] ++ what ++ [:erlang.monotonic_time()])
+              def call(pid, f), do: note(pid, [:call, {Order, f, 0}, {:undefined, [], :own_}])
+              def back(pid, f), do: note(pid, [:return_from, {Order, f, 0}, :ok])
+              def within(pid, f, did), do: [call(pid, f)] ++ did ++ [back(pid, f), call(pid, :next)]
+              def born(pid, by), do: [note(pid, [:spawned, by, {Order, :child, []}]), call(pid, :child),
+                                      back(pid, :child), note(pid, [:exit, :normal])]
+              def handle(pid, f, args), do: [note(pid, [:call, {Order, f, length(args) + 1}, {{:gen_server, :any, 4}, args}]),
+                                             note(pid, [:return_to, {:gen_server, :any, 4}])]
+              def main do
+                child(); recorder = Process.whereis(:codemap_recorder)
+                notes = for turned <- [0, 100] do
+                  [a, b, c, d, e, f, g, h] = for n <- 1..8, do: pid(n + turned)
+                  from = {c, make_ref()}
+                  pairs = [
+                    {within(a, :starts, [note(a, [:spawn, b, {Order, :child, []}])]), born(b, a)},
+                    {within(c, :asks, [note(c, [:send, {:"$gen_call", from, :q}, d])]), handle(d, :handle_call, [:q, from])},
+                    {within(e, :tells, [note(e, [:send, {:"$gen_cast", :t}, f])]), handle(f, :handle_cast, [:t])},
+                    # One after another: a new process starts one more, and both are heard before the first of all.
+                    {within(g, :starts, [note(g, [:spawn, h, {Order, :child, []}])]),
+                     [note(pid(9 + turned), [:spawned, h, {Order, :child, []}]) | born(h, g) |> List.insert_at(2, note(h, [:spawn, pid(9 + turned), {Order, :child, []}]))]}
+                  ]
+                  # The question itself is too large for us to hear. These are made in the order in which they'd happen.
+                  [i, j] = for n <- 10..11, do: pid(n + turned)
+                  asked = call(i, :asks_much)
+                  handled = handle(j, :handle_call, [[1, 2], {i, make_ref()}])
+                  pairs = pairs ++ [{[asked, back(i, :asks_much), call(i, :next)], handled}]
+                  for {one, other} <- pairs, do: if(turned == 0, do: one ++ other, else: other ++ one)
+                end
+                # Nobody ever says that they started this one. What it does has to be recorded all the same.
+                lost = [note(pid(500), [:spawned, pid(501), {Order, :child, []}]), call(pid(500), :lost)]
+                if recorder do
+                  :erlang.suspend_process(recorder)
+                  for n <- List.flatten([notes, lost]), do: send(recorder, n)
+                  :erlang.resume_process(recorder)
+                end
+                IO.puts("done")
+              end
+            end
+            Order.main()
+            """)  # fmt: skip
+        alone, watched, notes = self.alone_and_watched("elixir", "order.exs")
+        self.assertEqual(alone, watched)
+        name = {n[1]: n[4] for n in [["fn", -1, "", 0, "nobody"]] + notes if n[0] == "fn"}
+        made = Counter((name[n[5]], name[n[3]]) for n in notes if n[:2] == ["step", "calls"])
+        links = {k: n for k, n in made.items() if k[1].endswith(" process") or k[1] == "Order.lost()"}
+        self.assertEqual(
+            {
+                ("Order.starts()", "Order.child process"): 4,
+                ("Order.child()", "Order.child process"): 2,
+                ("Order.asks()", "Order process"): 2,
+                ("Order.asks_much()", "Order process"): 2,
+                ("Order.tells()", "Order process"): 2,
+                ("nobody", "Order.child process"): 1,
+                ("Order.child process", "Order.lost()"): 1,
+            },
+            links,
+        )
+
+    @live
+    @needs("elixir")
     def test_thousands_of_processes(self):
         self.write("many.exs", CART.replace("\n    ", "\n") + """
             defmodule Many do
