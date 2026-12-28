@@ -113,6 +113,22 @@ codemap watch npm run dev                 a Vite project (React, Vue, Svelte), o
 
 Open the page in your browser and use it. You see each click, the functions it runs in the page, the requests it makes to your server and what gets stored. Only the dev server is recorded, never what you build. **Next.js support is experimental.**
 
+## For coding agents
+
+An agent can't use the live map, so it gets the same recording as short text:
+
+```
+codemap record app.py                     runs it, and prints what ran, what failed, what was slow, what got stored
+codemap record --start server.py          for a server. Use it, then: codemap record --stop   (or: record --for 20)
+codemap show function Cart.total          who called it, with what, what it gave back, how long
+codemap show errors                       also: slow, stored, memory, request, output, gaps
+codemap compare 3 4                       what changed between two runs, to check a fix
+```
+
+Every answer is about 100 lines at most, gives the file and line, and says what it left out and what wasn't recorded. `--json` gives data instead. The last 10 runs are kept in codemap's private cache folder, never in your project; `codemap record --delete all` removes them.
+
+`codemap agent` prints a guide for the agent. `codemap agent --install` adds that guide to Claude Code on this computer as a skill.
+
 ## What it can see
 
 | | Map | Every function, live | Memory by function | Memory bugs | Thread races | What gets stored |
@@ -142,6 +158,7 @@ How this was tested:
 
 - **Real values are shown.** Names like `password` and `token` are hidden, but other personal data isn't. Use test data when sharing your screen.
 - **Nothing leaves your computer,** and codemap doesn't change your project's files. The program you're watching can still write its own.
+- **Saved runs hold real values too.** They stay in a folder only you can read, until 10 newer runs replace them or you delete them.
 - **Watched programs run slower,** so use the times to compare steps, not as exact speeds.
 - **It can't see** scripts in pages served by Flask, Django or Express, or Rust crates marked `no_std`.
 - **Web pages:** following a Vite page needs Node 22.15 or newer (23.5 for version 23). With an older one your app still runs, but the page isn't followed.
