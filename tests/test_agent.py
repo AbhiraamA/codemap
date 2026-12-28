@@ -1,5 +1,6 @@
 """The commands for coding agents: record, show, compare and agent."""
 
+import gzip
 import json
 import os
 import shutil
@@ -200,14 +201,27 @@ class OneProgram(AgentTest):
             """)  # fmt: skip
         self.ask("record", "quick.py")
         d = self.data("show", "slow")
-        self.assertEqual("slow_bit()", d["functions"][0]["function"], d)
-        self.assertGreater(d["functions"][0]["share"], 0.6)
+        if d["cannot_tell"] and os.name == "nt" and sys.version_info < (3, 13):  # its clock ticks every 16 ms
+            self.no_blame()
+        else:
+            self.assertEqual("slow_bit()", d["functions"][0]["function"], d)
+            self.assertGreater(d["functions"][0]["share"], 0.6)
+            self.check(self.ask("show", "slow"), "add() quick.py:9 ×3,000  about", without=["inside numbers()"])
+        # The same run, as a clock like that would have seen it.
+        path = os.path.join(self.runs_folder(), "1", "run.json.gz")
+        with gzip.open(path) as fh:
+            run = json.loads(fh.read().decode())
+        for c in run["calls"]:
+            c[5:7] = [t if t is None else t // 0.0156 * 0.0156 for t in c[5:7]]
+        with gzip.open(path, "wb") as fh:
+            fh.write(json.dumps(run).encode())
+        self.no_blame()
+
+    def no_blame(self):
         self.check(
-            self.ask("show", "slow"),
-            "add() quick.py:9 ×3,000  about",
-            "slow_bit() quick.py:5",
-            without=["inside numbers()"],
-        )
+            self.ask("show", "slow"), "CAN'T TELL how much of the time in main() quick.py:11", "add() quick.py:9 ×3,000",
+            "too short for this computer's clock", without=["is right inside main()"],
+        )  # fmt: skip
 
     def test_same_input_different_result(self):
         self.write("shared.py", """
@@ -244,7 +258,7 @@ class OneProgram(AgentTest):
 
 
 SERVER = """
-    import http.server, sys
+    import http.server, socketserver
     def greet(name):
         return "hello " + name
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -252,9 +266,10 @@ SERVER = """
             self.send_response(200)
             self.end_headers()
             self.wfile.write(greet(self.path[1:]).encode())
-    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    # Not HTTPServer: that looks up this computer's name first, which takes many seconds on some Macs.
+    server = socketserver.TCPServer(("127.0.0.1", 0), Handler)
     with open("port.txt", "w") as fh:
-        fh.write(str(server.server_port))
+        fh.write(str(server.server_address[1]))
     server.serve_forever()
     """
 
@@ -319,7 +334,7 @@ class TwoPrograms(AgentTest):
     }
 
     def test_a_request_that_was_given_up_on(self):
-        self.write("slow.py", SERVER.replace('return "hello " + name', '__import__("time").sleep(0.6); return name').replace("http.server.HTTPServer", "http.server.ThreadingHTTPServer"))  # fmt: skip
+        self.write("slow.py", SERVER.replace('return "hello " + name', '__import__("time").sleep(0.6); return name').replace("socketserver.TCPServer", "socketserver.ThreadingTCPServer"))  # fmt: skip
         self.write("retry.js", """
             const fs = require('fs');
             async function call(url) {
@@ -387,7 +402,7 @@ class Memory(AgentTest):
 
     def test_every_problem_is_compared(self):
         """Two of the same kind in one function are two problems."""
-        text = "#include <stdlib.h>\nvolatile int s;\nint main(void) {\n  int *a = malloc(4);\n  free(a);\n  s = a[0];\n  s += *a;\n  return 0;\n}\n"
+        text = "#include <stdlib.h>\nvolatile int s;\nint main(void) {\n  int *a = malloc(8);\n  free(a);\n  s = a[0];\n  s += a[1];\n  return 0;\n}\n"
         self.write("main.c", text)
         self.ask("record", "cc", "main.c", "-o", "app", "then", "./app", code=1)
         found = len(self.data("show", "memory")["problems"])

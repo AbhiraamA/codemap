@@ -170,6 +170,8 @@ class Times(Timing):
         for (a, b), n in run.pairs.items():
             if a is not None and b in self.usual and run.seen[b] > described[b]:
                 self.counted[a].append((b, n / max(1, run.seen[a])))
+        # Where the clock only ticks now and then, most quick calls seem to take no time at all.
+        self.untimed = {i for i, t in self.usual.items() if t < 5e-7 and run.seen[i] > described[i]}
         super().__init__(run)
         self.spans = {}  # those worked out before all requests were joined can be too short
         self.requests = [c for c in self.requests if not c.yields]
@@ -183,6 +185,10 @@ class Times(Timing):
         room = max(0.0, real - sum(t for i, t in self.whole.items() if i not in self.guesses))
         for i in self.guesses if guessed > room else ():
             self.whole[i] *= room / guessed
+
+    def mixed(self, info):
+        """Quick calls it made that couldn't be timed: their time seems to be its own."""
+        return [i for i, _ in self.counted.get(info, ()) if i in self.untimed]
 
     def below(self, c):
         """What a call set off. What a generator did counts as done by whoever took its values."""

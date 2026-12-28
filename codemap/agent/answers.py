@@ -255,7 +255,13 @@ def usual_call(r, info):
 
 def slow(r, _=None, short=False):
     a, t = Answer("What was slow in run %d" % r.number, key="functions"), r.times
-    a.data.update(slowest=[], tips=[], functions=[])
+    a.data.update(slowest=[], tips=[], functions=[], cannot_tell=[])
+    for info in t.whole:
+        quick = t.mixed(info)
+        if quick:
+            what = "; ".join("%s ×%s" % (r.label(i), format(r.seen[i], ",")) for i in quick[:4])
+            a.rows.append("CAN'T TELL how much of the time in %s was really in the quick calls it made: %s. They were too short for this computer's clock." % (r.label(info), what))  # fmt: skip
+            a.data["cannot_tell"].append(dict(function=name(info), at=r.where(info), quick_calls=[dict(function=name(i), at=r.where(i), calls=r.seen[i]) for i in quick]))  # fmt: skip
     shown = OrderedDict()
     for c in t.requests:
         shown.setdefault((c.info, asked(r, c)), c)
@@ -269,7 +275,9 @@ def slow(r, _=None, short=False):
             a.rows.append("  %s%s%s  %s%s, %s of it right there%s%s" % ("  " * depth, r.label(x.info), " ×%s" % format(n, ",") if n > 1 else "", "about " if guess else "", ms(total), ms(own), "  " + called(x) if x.given and n == 1 else "", ". Below: one of them" if n > 1 and rows[i + 1 : i + 2] and rows[i + 1][0] > depth else ""))  # fmt: skip
             steps.append(dict(depth=depth, function=name(x.info), at=r.where(x.info), times=n, seconds=round(total, 6), own_seconds=round(own, 6), estimated=guess, call=x.id))  # fmt: skip
         a.data["slowest"].append(dict(about(r, c), steps=steps))
+        unsure = tuple(r.label(i) for i in t.whole if t.mixed(i))
         tips = [x for x in t.tips(c, max(c.end - c.start, 1e-9)) if " times inside one " not in x]  # ×N says that
+        tips = [x for x in tips if not x.split(" is right inside ")[-1].startswith(unsure)] if unsure else tips
         tips = list({x.split(" is right inside ")[-1]: x for x in reversed(tips)}.values())[::-1]  # once for each
         for tip in (repeats(r, rows) + tips)[: 2 if short else 4]:
             a.rows.append("  * " + tip)
