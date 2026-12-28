@@ -25,6 +25,7 @@ codemap/
   recorders/              the code that runs inside the programs being watched, one per language (Java and Kotlin share one)
   live/                   starts programs, collects what the recorders say, draws the live screens
   trace/                  the older run-then-report command
+  agent/                  record, show and compare: the same recording, saved and answered as short text for coding agents
 ```
 
 `python -m codemap` works on this folder too. It's a good way to look around.
@@ -36,6 +37,10 @@ codemap/
 3. Each recorder writes lines of JSON to a private temporary folder.
 4. `live/feed.py` reads them into one stream of steps, and joins programs that call each other.
 5. `live/watcher.py` draws the map. `timing.py`, `storage.py` and `memory.py` are the `t`, `d` and `m` screens.
+
+### What happens during `codemap record`
+
+The same up to step 4. Then `agent/saved.py` collects the steps instead of a map, and saves them as one file with a number (`agent/runs.py`). `agent/answers.py` answers `show`, and `agent/compare.py` compares. Every answer is built once, as lines and as data for `--json`. What a run can't tell is worked out in `gaps` in `agent/record.py`: when a recorder can't see something, say so there. `agent/guide.md` is what `codemap agent` prints.
 
 ### What a recorder writes
 

@@ -18,6 +18,7 @@ include = ["codemap*"]
 
 [tool.setuptools.package-data]
 "codemap" = ["help.txt"]
+"codemap.agent" = ["guide.md"]
 "codemap.recorders" = ["*.c", "*.h", "*.cjs", "*.cs", "*.erl", "*.go", "*.java", "*.js", "*.mjs", "*.php", "*.R", "*.rb", "*.rs"]
 
 [tool.setuptools.dynamic]

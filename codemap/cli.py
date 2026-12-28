@@ -8,6 +8,7 @@ import tempfile
 import types
 
 from . import __version__, ui
+from .agent import command as agent
 from .live.command import view_watch
 from .menu import menu
 from .project import Project
@@ -128,6 +129,8 @@ def main():
             pass
     if os.name == "nt":
         os.system("")  # turns on color codes in older Windows terminals
+    if agent.first_word(sys.argv[1:]) in agent.COMMANDS:
+        sys.exit(agent.main(sys.argv[1:]))
     o = parse(sys.argv[1:])
     ui.USE_COLOR = o.color if o.color is not None else sys.stdout.isatty() and "NO_COLOR" not in os.environ
     ui.WIDTH = o.width or max(60, min(shutil.get_terminal_size((110, 30)).columns, 140))
