@@ -19,11 +19,11 @@ def link_languages(project):
             if any(parts):
                 routes.append((set(re.findall(r"\b(GET|POST|PUT|PATCH|DELETE)\b", label.split(" ")[0])), parts, fn))
     declared = {(t[2], t[3]) for t in project.triggers}
-    scripts = {f.base: f for f in project.files.values() if f.lang in ("py", "js", "rb", "php")}
+    scripts = {f.base: f for f in project.files.values() if f.lang in ("py", "js", "rb", "php", "r")}
     if len({f.lang for f in project.files.values()}) < 2 and not routes:
         return
     text = re.compile(
-        r"""(["'`])((?:https?://[^/"'`\s]+|\$?\{[^{}"'`]*\})?/[\w\-./{}$:%]+|[\w\-./]+\.(?:py|js|mjs|rb|php))(?:\?[^"'`]*)?\1"""
+        r"""(["'`])((?:https?://[^/"'`\s]+|\$?\{[^{}"'`]*\})?/[\w\-./{}$:%]+|[\w\-./]+\.(?:py|js|mjs|rb|php|R))(?:\?[^"'`]*)?\1"""
     )
     for f in list(project.files.values()):
         if f.test:

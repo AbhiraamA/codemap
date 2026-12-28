@@ -52,7 +52,10 @@ class File:
         self.test = any(
             p in ("test", "tests", "__tests__", "spec", "testdata", "__mocks__") for p in parts[:-1]
         ) or bool(
-            re.search(r"(^test_|_test\.|\.test\.|\.spec\.|_spec\.|^conftest\.py$|tests?\.(java|kt|cs)$)", parts[-1])
+            re.search(
+                r"(^test_|_test\.|\.test\.|\.spec\.|_spec\.|^conftest\.py$|tests?\.(java|kt|cs)$|_(suite|tests)\.erl$)",
+                parts[-1],
+            )
         )
         self.starts = None
 

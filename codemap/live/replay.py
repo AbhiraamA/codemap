@@ -124,7 +124,8 @@ class Replay:
             return (name, plural(count, "function"), n[1])
         if n[0] == "rest":
             return (n[1], plural(count, "function"), "rest")
-        name = n[2].split(".")[-1] if not n[2].endswith("__init__()") else n[2]
+        whole = n[2].endswith("__init__()") or n[0][-2:] in (".R", ".r")  # in R, a dot is part of the name
+        name = n[2] if whole else n[2].split(".")[-1]
         if n[2].startswith("loads "):
             return (clean(n[0].rsplit("/", 1)[-1]), "top level", n[0])
         return (clean(name), "%s:%d" % (clean(n[0].rsplit("/", 1)[-1]), n[1]), n[0])
@@ -352,6 +353,8 @@ class LiveReplay(Replay):
         self.t, self.level, self.trimmed, self.started = feed, "functions", False, feed.spawned
         self.full = len(feed.steps) == feed.KEEP
         self.steps = list(feed.steps)
+        if any(p.get("page") for p in feed.procs.values()):  # what a page reports arrives a little late
+            self.steps.sort(key=lambda s: s.time)
         self.build()
 
     def tallies(self):

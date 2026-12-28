@@ -80,13 +80,15 @@ Where the data ended up (`d`):
 
 ![What gets stored, and the trip it took](images/stored.png)
 
-## C, C++, Rust, Go and Java
+## C, C++, C#, Rust, Go, Java and Kotlin
 
 These are built before they run, so tell codemap how to build them:
 
 ```
 codemap watch main.cpp                    one file, plus the files it includes
 codemap watch cargo run                   also: go run .    java Main.java    cargo test    go test ./...
+codemap watch dotnet run                  also: dotnet test    App.cs
+codemap watch ./gradlew run               also: ./gradlew test    Main.kt
 codemap watch make then ./server 8080     how to build it, "then" what to run
 codemap watch cmake -S . -B build then cmake --build build then ./build/app
 ```
@@ -102,6 +104,15 @@ C and C++ programs are also checked while they run, using the checks built into 
 
 Add `--races` to look for threads using the same memory at the same time instead (C, C++ and Go). Add `--no-checks` to skip the checks and run faster.
 
+## Web pages
+
+```
+codemap watch index.html                  a plain web page
+codemap watch npm run dev                 a Vite project (React, Vue, Svelte), or Next.js
+```
+
+Open the page in your browser and use it. You see each click, the functions it runs in the page, the requests it makes to your server and what gets stored. Only the dev server is recorded, never what you build. **Next.js support is experimental.**
+
 ## What it can see
 
 | | Map | Every function, live | Memory by function | Memory bugs | Thread races | What gets stored |
@@ -110,16 +121,21 @@ Add `--races` to look for threads using the same memory at the same time instead
 | C, C++ | Yes | Yes | Yes | Yes | Yes | |
 | Rust | Yes | Yes | Yes | | | |
 | Go | Yes | Yes | | | Yes | |
-| Java, PHP, Ruby | Yes | Yes | | | | |
-| Kotlin, C# | Yes | With [OpenTelemetry](https://opentelemetry.io) | | | | With OpenTelemetry |
+| Java, Kotlin, C#, PHP, Ruby | Yes | Yes | | | | |
+| R | Yes | Yes | | | | |
+| Elixir, Erlang | Yes | Yes, tested with Erlang 28 | | | | |
+| Web pages: plain HTML, Vite (React, Vue, Svelte), Next.js (experimental) | Yes | Yes | | | | localStorage, sessionStorage, IndexedDB |
 
 A blank means it isn't covered.
 
 How this was tested:
 
-- Every live language in the table has an automated test, except Kotlin and C#. They run on Linux and macOS for every change. On Windows, the map, Python and Node are tested.
+- Every live language in the table has an automated test. They run on Linux and macOS for every change. On Windows, the map, Python and Node are tested.
 - These real projects were also run on a Mac: cJSON (C), tinyxml2 (C++), strsim (Rust), shlex (Go), a sorting program from TheAlgorithms (Java), node-semver (Node), tabulate (Python) and mustache (Ruby). None of their files changed. PHP hasn't been tried on a real project yet.
-- For Kotlin and C#, maps were drawn of two real projects: okio (Kotlin) and MediatR (C#). Codemap can't record their functions live. It only shows what OpenTelemetry reports, and that was checked with a hand-made message, not a real Kotlin or C# program.
+- On Linux, Express's test suite (Node) passes while recorded with this version. Flask's (Python) has one failure, which also happens without codemap. LevelDB (C++) and ripgrep (Rust) passed with version 2.0.
+- C# and Kotlin were run on a Mac with real projects: an ASP.NET Core app and the tests of MediatR, Polly and Spectre.Console (C#); a Ktor sample, Spring Petclinic, and the tests of hoplite and okio (Kotlin). None of their files changed, and results matched a normal run, except three okio tests that need the project folder to be named okio.
+- R, Elixir and Erlang were run on a Mac with real projects: withr, R6, rprojroot and three Shiny examples (R); Livebook, mime and gen_stage (Elixir); poolboy and recon (Erlang). Some of poolboy's own tests fail now and then, with or without codemap, and may do so a little more often while watched.
+- Web pages are tested with small sample projects in Chrome and Firefox on Linux, and in Chrome and Safari on macOS. These real projects were also run on a Mac in Chrome: Excalidraw, shadcn-admin, Vitesse, SvelteKit's RealWorld app, 2048 and tailwind-nextjs-starter-blog (Next.js). Excalidraw, shadcn-admin, Vitesse and 2048 were also run in Firefox. Vite 5 to 8 and Next.js 15 and 16 were tried.
 - For storage, SQLite and files were tested, and Postgres and Redis were tested on Linux against real servers, from both Python and Node. There is also code to follow MySQL and MongoDB, but it hasn't been tested against real servers.
 
 ## Limits
@@ -127,8 +143,13 @@ How this was tested:
 - **Real values are shown.** Names like `password` and `token` are hidden, but other personal data isn't. Use test data when sharing your screen.
 - **Nothing leaves your computer,** and codemap doesn't change your project's files. The program you're watching can still write its own.
 - **Watched programs run slower,** so use the times to compare steps, not as exact speeds.
-- **It can't see** code running in the browser, server code that tools like Next.js rewrite, or Rust crates marked `no_std`.
-- **On Windows,** the map, Python and Node work directly. The automated tests there check printed output, and nobody has tried the moving screens yet. C, C++, Rust, Go and Java need [WSL](https://learn.microsoft.com/windows/wsl/install).
+- **It can't see** scripts in pages served by Flask, Django or Express, or Rust crates marked `no_std`.
+- **Web pages:** following a Vite page needs Node 22.15 or newer (23.5 for version 23). With an older one your app still runs, but the page isn't followed.
+- **Safari** can drop the first letter typed into a box on a page that has just loaded. In automated tests that happened in 6 of 120 tries with codemap and 1 of 120 without, and never when typing began a second after loading.
+- **Elixir and Erlang:** if a program stops itself with `halt`, codemap can miss what ran just before. If the computer is very busy, codemap can't always tell which function started a process or sent it a message, and then it leaves that link out instead of guessing. Recording also uses some of the Erlang VM's memory, so a test that measures the VM's total memory can fail.
+- **R** programs run much slower while they're watched.
+- **Kotlin** is followed in Gradle projects and single files, not Maven or Android. In multiplatform projects, only the JVM parts are.
+- **On Windows,** the map, Python and Node work directly. The automated tests there check printed output, and nobody has tried the moving screens yet. C, C++, C#, Rust, Go, Java and Kotlin need [WSL](https://learn.microsoft.com/windows/wsl/install). Watching R, Elixir, Erlang and web pages hasn't been tested on Windows.
 - A `?` on the map marks a best guess.
 
 ## Something broke?

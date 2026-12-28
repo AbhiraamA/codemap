@@ -17,19 +17,22 @@ READ THE CODE (never runs it)
 WATCH IT RUN (live, on the map)
   codemap watch app.py                      boxes and lines light up as your code runs
   codemap watch --slow 0.4 app.py           the same in slow motion: 0.4 seconds a step
-  codemap watch npm run dev                 any command works
+  codemap watch node server.js              any command works
                                             press t to see what's slow, and why
                                             press d to see what gets stored, and how it got there
                                             press m for memory problems, and what is holding memory
+  codemap watch index.html                  a plain web page: clicks, functions and what it stores
+  codemap watch npm run dev                 also follows the page in your browser (Vite; Next.js is experimental)
   codemap watch python api.py + node web.js + ./server
                                             several programs at once, on one map
   codemap watch @frontend npm run dev + @backend python app.py
                                             @folder runs that one from inside the folder
   codemap watch                             wait for programs you start in another terminal
 
-PROGRAMS THAT ARE BUILT FIRST (C, C++, Rust, Go, Java)
+PROGRAMS THAT ARE BUILT FIRST (C, C++, C#, Rust, Go, Java, Kotlin)
   codemap watch main.cpp                    builds it, with the files it includes, and runs it
   codemap watch cargo run                   also: go run . / go test ./... / cargo test / java Main.java
+  codemap watch dotnet run                  also: dotnet test / App.cs / ./gradlew run / ./gradlew test / Main.kt
   codemap watch make then ./server 8080     how to build it, "then" what to run. Any build tool works:
   codemap watch cmake -S . -B build then cmake --build build then ./build/app
   It builds a temporary copy with recording added. Your own files are never changed.
@@ -63,7 +66,9 @@ OPTIONS
   --color / --no-color
   In 'trace' and 'watch', codemap's own options go before the program's name.
 
-Maps:   Python, JavaScript/TypeScript, Go, Rust, Java, Kotlin, C/C++, C#, Ruby, PHP
-Watch:  every function in Python, Node, Ruby, PHP, C, C++, Rust, Go, Java. Kotlin, C# and others through OpenTelemetry.
+Maps:   Python, JavaScript/TypeScript, Go, Rust, Java, Kotlin, C/C++, C#, Ruby, PHP, R, Elixir, Erlang
+Watch:  every function in Python, Node, Ruby, PHP, C, C++, C#, Rust, Go, Java, Kotlin, R, and Elixir and Erlang (tested
+        with Erlang 28). Web pages through Vite, Next.js (experimental) or plain HTML. Others through OpenTelemetry.
+        If an Elixir or Erlang program stops itself with halt, what ran just before can be missing.
 Trace:  Python, Node
 Needs:  Python 3.8+, nothing to install. (On Windows, the moving screens need: pip install windows-curses)

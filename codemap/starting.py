@@ -57,6 +57,14 @@ def start_commands(p):
             has(d, "src/main.rs") or has(d, "src/bin") or "[[bin]]" in p.read(join(d, "Cargo.toml"))
         ):
             add(d, ["cargo", "run"], "Rust program", 1)
+        if any(has(d, n) and "shiny" in p.read(join(d, n)) for n in ("app.R", "server.R")) or has(d, "ui.R"):
+            add(d, ["Rscript", "-e", "shiny::runApp()"], "Shiny app", 0)
+        if has(d, "mix.exs"):
+            text = p.read(join(d, "mix.exs"))
+            if re.search(r"\{:phoenix,|\bphoenix:", text):
+                add(d, ["mix", "phx.server"], "Phoenix app", 0)
+            elif re.search(r"\bmod:\s*\{", text):
+                add(d, ["mix", "run", "--no-halt"], "Elixir application", 1)
         if has(d, "config.ru"):
             add(
                 d,
@@ -133,25 +141,73 @@ def start_commands(p):
         if has(d, n) and "spring-boot" in build or has(d, n) and "springframework.boot" in build:
             add(d, cmd, what, 0)
             break
-    for d, words, what, rank in built_programs(p, has) + php_programs(p, has):
+    for d, words, what, rank in (
+        built_programs(p, has) + dotnet_programs(p, has) + kotlin_programs(p, has) + php_programs(p, has)
+    ):
         add(d, words, what, rank)
     if not any(r[0] < 1 for r in found) or not found:
         for t in p.triggers:
             f = p.files[t[2]]
-            if t[0] == "Main programs" and not f.test and f.lang in ("py", "js", "rb", "php"):
+            if (
+                t[0] == "Main programs"
+                and not f.test
+                and f.lang
+                in ("py", "js", "rb", "php", "r") + (("ex", "erl") if f.rel.endswith((".exs", ".escript")) else ())
+            ):
                 add("", [f.rel], "script", 2)
         for rel in sorted(p.entry_hint):
             if p.files[rel].lang == "js" and not p.files[rel].test:
                 add("", ["node", rel], "main file", 3)
-        for n in ("main.py", "app.py", "server.py", "server.js", "index.js", "app.js", "main.rb", "app.rb"):
+        for n in ("main.py", "app.py", "server.py", "server.js", "index.js", "app.js", "main.rb", "app.rb", "main.R"):
             if n in p.files:
                 if not any(r[3][-1] == n for r in found):
                     add("", [n], "looks like the main file", 3)
+    if not found and has("", "index.html"):
+        add("", ["index.html"], "web page", 3)
     return [(d, words, what) for _, _, d, words, what in sorted(found, key=lambda x: x[:2])]
 
 
 MAIN = re.compile(r"\bmain\s*\([^;{)]*\)\s*(?:->\s*int\s*)?\{")
 NOT_THE_APP = re.compile(r"test|bench|example|sample|demo|fuzz|tutorial", re.I)
+
+
+def dotnet_programs(p, has):
+    """C# projects that make a program, not a library."""
+    out = []
+    folders = {"/".join(f.dir.split("/")[:n]) for f in p.files.values() if f.lang == "cs" for n in range(5)}
+    for d in sorted(folders, key=lambda d: (d.count("/"), d)):
+        try:
+            names = sorted(n for n in os.listdir(os.path.join(p.root, d)) if n.endswith(".csproj"))
+        except OSError:
+            continue
+        for n in names:
+            text, what = p.read(join(d, n)), join(d, n)
+            web = "Microsoft.NET.Sdk.Web" in text
+            if (web or re.search(r"<OutputType>\s*(Win)?Exe", text, re.I)) and not NOT_THE_APP.search(what):
+                words = ["dotnet", "run"] + (["--project", d] if d else [])
+                out.append(("", words, "ASP.NET Core app" if web else "C# program", 0 if web else 1))
+    return out[:4]
+
+
+def kotlin_programs(p, has):
+    """What Gradle can run, or without Gradle a single file."""
+    files = [f for f in p.files.values() if f.lang == "kt" and not f.test]
+    out = []
+    if files and has("", "gradlew"):
+        for d in [""] + sorted({f.rel.split("/")[0] for f in files if "/" in f.rel}):
+            build = p.read(join(d, "build.gradle.kts")) + p.read(join(d, "build.gradle"))
+            if re.search(r"\bapplication\s*[{};\n]|[\"']application[\"']", build):
+                words = ["./gradlew", ":%s:run" % d if d else "run"]
+                out.append(
+                    ("", words, "Ktor app" if "io.ktor" in build else "Kotlin program", 0 if "io.ktor" in build else 1)
+                )
+    elif not any(has("", n) for n in ("build.gradle", "build.gradle.kts", "pom.xml")):
+        out = [
+            ("", [f.rel], "Kotlin program", 2)
+            for f in files
+            if re.search(r"^(?:suspend )?fun main\b", f.src, re.M) and not NOT_THE_APP.search(f.rel)
+        ]
+    return out[:4]
 
 
 def built_programs(p, has):

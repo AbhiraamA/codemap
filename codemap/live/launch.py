@@ -13,11 +13,13 @@ import time
 from ..compiled.build import BUILD_TOOLS, Builder, kind_of
 from ..compiled.copy import is_program
 from ..project import Project
-from ..recorders.install import write_recorders
+from ..recorders.install import compile_erlang, erlang_flags, write_recorders
 from ..settings import SKIP_DIRS
 from ..ui import clean
 
 POSIX = os.name != "nt"
+BEAM_TOOLS = ("mix", "elixir", "iex", "rebar3", "erl", "escript")
+BEAM_FILES = (".exs", ".erl", ".escript")
 
 
 def split_programs(words):
@@ -42,6 +44,7 @@ class Launcher:
         """The environment that makes each language load its recorder."""
         write_recorders(self.folder)
         own = {"CODEMAP_LIVE": self.folder, "CODEMAP_ROOT": self.root, "CODEMAP_SKIP": ",".join(sorted(SKIP_DIRS))}
+        own["CODEMAP_PAGE"] = "http://127.0.0.1:%d%s" % (self.feed.otel_port, self.feed.pages.path())
         env = dict(os.environ, PYTHONUNBUFFERED="1", **own)
         at = lambda n: os.path.join(self.folder, n).replace("\\", "/")
         joins = {
@@ -49,24 +52,42 @@ class Launcher:
             "NODE_OPTIONS": ('--require "%s" --experimental-vm-modules' % at("node_recorder.cjs"), " ", False),
             "RUBYOPT": ("-r" + at("ruby_recorder.rb"), " ", False),
         }
+        if self.uses_erlang():
+            if compile_erlang(self.folder):
+                joins["ERL_AFLAGS"] = (erlang_flags(self.folder), " ", False)
+            elif shutil.which("erl"):
+                print("Elixir and Erlang can only be shown live with Erlang 27 or newer.", file=sys.stderr)
         for k, (v, sep, first) in joins.items():
             old = env.get(k)
             env[k] = v if not old else v + sep + old if first else old + sep + v
+        # R reads the file named here before anyone's profile, then reads those itself as it always does.
+        r = {"R_TESTS": at("r_recorder.R"), "CODEMAP_R_TESTS": os.environ.get("R_TESTS", "")}
+        env.update(r)
         otel = {
             "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:%d" % self.feed.otel_port,
             "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
             "OTEL_TRACES_EXPORTER": "otlp",
             "OTEL_METRICS_EXPORTER": "none",
             "OTEL_LOGS_EXPORTER": "none",
+            "OTEL_R_TRACES_EXPORTER": "none",  # R has a recorder, and prints an error if its OpenTelemetry isn't there
             "OTEL_BSP_SCHEDULE_DELAY": "300",
         }
         if "OTEL_EXPORTER_OTLP_ENDPOINT" in os.environ:
             otel = {}
         env.update(otel)
         with open(os.path.join(self.folder, "attach.sh"), "w") as fh:
-            for k in list(own) + list(joins) + list(otel):
+            for k in list(own) + list(joins) + list(r) + list(otel):
                 fh.write("export %s=%s\n" % (k, shlex.quote(env[k])))
         return env
+
+    def uses_erlang(self):
+        """Is there any Elixir or Erlang here? If not, there's no need to spend time on its recorder."""
+        words = [w for w in self.o.rest or () if isinstance(w, str)]
+        folders = {self.root, os.getcwd()} | {os.path.join(self.root, w[1:]) for w in words if w.startswith("@")}
+        return (
+            any(os.path.basename(w).split(".")[0] in BEAM_TOOLS or w.endswith(BEAM_FILES) for w in words)
+            or any(os.path.exists(os.path.join(d, n)) for d in folders for n in ("mix.exs", "rebar.config"))
+        )  # fmt: skip
 
     # ── working out what to run ──
     def plan(self, programs):
@@ -151,7 +172,10 @@ class Launcher:
                 if k < len(last)
                 else name
             )
-        if name in ("cargo", "go") or name in BUILD_TOOLS:
+        if name == "dotnet" and "run" in last:
+            given = [b for a, b in zip(last, last[1:]) if a in ("--project", "-p", "--file")] + ["."]
+            return re.sub(r"\.csproj$", "", os.path.basename(os.path.normpath(os.path.join(home, given[0]))))
+        if name in ("cargo", "go", "dotnet") or name in BUILD_TOOLS:
             return " ".join([name] + [a for a in last[1:] if not a.startswith("-")][:2])
         return name
 
@@ -170,9 +194,13 @@ class Launcher:
             ] + argv[1:]
         if ext in (".js", ".mjs", ".cjs", ".ts", ".mts"):
             return argv[0], ["node"] + argv
-        if ext in (".rb", ".php"):
-            return argv[0], [{".rb": "ruby", ".php": "php"}[ext]] + argv
-        if argv[0] in ("node", "ruby", "npm", "npx", "go", "java", "php") and len(argv) > 1:
+        if ext in (".html", ".htm"):  # a plain page: we send it to the browser ourselves
+            return argv[0], ["node", "--expose-internals", os.path.join(self.folder, "browser_plain.cjs")] + argv
+        if ext in (".rb", ".php", ".r"):
+            return argv[0], [{".rb": "ruby", ".php": "php", ".r": "Rscript"}[ext]] + argv
+        if ext in BEAM_FILES:
+            return argv[0], ["elixir" if ext == ".exs" else "escript"] + argv
+        if argv[0] in ("node", "ruby", "npm", "npx", "go", "java", "php", "Rscript") + BEAM_TOOLS and len(argv) > 1:
             return " ".join(argv[:3]), argv
         return argv[0], argv
 
